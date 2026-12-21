@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PSAMT Security Dashboard</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    body { background:#f5f7fb; color:#172033; }
+    .card { border:0; box-shadow:0 2px 12px rgba(20,35,60,.06); }
+    .muted { color:#667085; }
+    code { color:#344054; }
+  </style>
+</head>
+<body>
+<nav class="navbar navbar-dark bg-dark">
+  <div class="container-fluid px-4">
+    <span class="navbar-brand fw-semibold">🛡 PSAMT</span>
+    <span class="text-white-50 small">PHP Security Advisory Monitoring Toolkit · MVP 0.1.0</span>
+  </div>
+</nav>
+<main class="container-fluid p-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center mb-4">
+    <div><h1 class="h3 mb-1">Security overview</h1><div class="muted">Local Linux PHP environment</div></div>
+    <button class="btn btn-primary" id="scanBtn" onclick="runScan()">Run local scan</button>
+  </div>
+  <div id="message" class="mb-3"></div>
+  <div class="row g-3 mb-4">
+    <div class="col-md-3"><div class="card p-3"><div class="muted small">Hostname</div><div class="h5 mb-0">{{ latest.system.hostname if latest else "Not scanned" }}</div></div></div>
+    <div class="col-md-3"><div class="card p-3"><div class="muted small">Operating system</div><div class="h5 mb-0">{{ latest.system.os_pretty_name if latest else "—" }}</div></div></div>
+    <div class="col-md-3"><div class="card p-3"><div class="muted small">PHP version (CLI)</div><div class="h5 mb-0">{{ latest.php.version if latest and latest.php.version else "Not detected" }}</div></div></div>
+    <div class="col-md-3"><div class="card p-3"><div class="muted small">Findings</div><div class="h5 mb-0">{{ latest.findings|length if latest else 0 }}</div></div></div>
+  </div>
+  <div class="row g-3">
+    <div class="col-lg-7">
+      <div class="card p-3 h-100">
+        <h2 class="h5">Latest findings</h2>
+        {% if latest and latest.findings %}
+        <div class="table-responsive"><table class="table align-middle">
+          <thead><tr><th>Rule</th><th>Severity</th><th>Finding</th><th>Status</th></tr></thead>
+          <tbody>{% for f in latest.findings %}
+          <tr><td><code>{{ f.rule_id }}</code></td>
+          <td><span class="badge text-bg-{% if f.severity == 'HIGH' %}danger{% elif f.severity == 'MEDIUM' %}warning{% else %}secondary{% endif %}">{{ f.severity }}</span></td>
+          <td>{{ f.title }}<div class="small muted">{{ f.evidence }}</div></td><td>{{ f.status }}</td></tr>
+          {% endfor %}</tbody>
+        </table></div>
+        {% else %}<p class="muted">No scan results yet. Run a local scan to populate this dashboard.</p>{% endif %}
+      </div>
+    </div>
+    <div class="col-lg-5">
+      <div class="card p-3 h-100">
+        <h2 class="h5">Scan history</h2>
+        {% if scans %}<div class="list-group list-group-flush">
+          {% for s in scans %}
+          <a class="list-group-item px-0" href="/api/scans/{{ s.id }}" target="_blank">
+            <div class="fw-semibold">Scan #{{ s.id }} · {{ s.hostname }}</div>
+            <div class="small muted">{{ s.created_at }}</div>
+          </a>
+          {% endfor %}
+        </div>{% else %}<p class="muted">No scans recorded.</p>{% endif %}
+      </div>
+    </div>
+  </div>
+  <div class="alert alert-warning mt-4 small">
+    <strong>Scope warning:</strong> CLI PHP may differ from the live FPM or Apache runtime. CVE keyword results are candidates, not confirmed vulnerabilities. This MVP is local-only and must not be exposed publicly without authentication and hardening.
+  </div>
+</main>
+<script>
+async function runScan() {
+  const btn = document.getElementById('scanBtn');
+  const msg = document.getElementById('message');
+  btn.disabled = true; btn.textContent = 'Scanning…';
+  msg.innerHTML = '<div class="alert alert-info">Running read-only local inspection…</div>';
+  try {
+    const response = await fetch('/api/scan', {method:'POST'});
+    if (!response.ok) throw new Error('Scan failed: HTTP ' + response.status);
+    const data = await response.json();
+    msg.innerHTML = '<div class="alert alert-success">Scan #' + data.scan_id + ' completed. Reloading dashboard…</div>';
+    location.reload();
+  } catch (e) {
+    msg.innerHTML = '<div class="alert alert-danger"></div>';
+    msg.firstChild.textContent = e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = 'Run local scan';
+  }
+}
+</script>
+</body>
+</html>
