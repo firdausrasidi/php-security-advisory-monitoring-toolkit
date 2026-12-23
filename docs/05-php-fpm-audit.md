@@ -425,6 +425,69 @@ namei -l /etc/php-fpm.d/www.conf
 
 These commands are examples. Use the actual configuration paths discovered on the target server.
 
+### FPM-006: PHP-FPM Pool Configured to Run as Root
+
+**Severity:** HIGH  
+**Status:** NEEDS_REVIEW
+
+**Description**
+
+This check identifies PHP-FPM pool configurations that explicitly specify the `root` account or numeric user ID `0`.
+
+PHP-FPM pools normally run worker processes under a dedicated, unprivileged Unix account. Running application workers as root can expose the host system to greater impact if an application or one of its dependencies is compromised.
+
+The PHP-FPM `user` directive accepts either a username or a numeric user ID. Therefore, both `user = root` and `user = 0` are considered potential root configurations.
+
+**Detection logic**
+
+PSAMT examines the parsed PHP-FPM pool settings and reports a finding when:
+
+- The setting key is `user`.
+- The setting belongs to a named pool section.
+- The configured value is `root`, `0`, or another numeric representation of zero.
+
+Examples:
+
+```ini
+[www]
+user = root
+group = root
+```
+
+```ini
+[application]
+user = 0
+group = www-data
+```
+
+The check does not treat `group = root` alone as a root-user finding.
+
+**Why manual review is required**
+
+A configuration finding does not prove that the pool is currently running with root privileges.
+
+PHP-FPM behaviour depends on the master process execution identity and startup options. In particular:
+
+- The pool `user` and `group` directives control worker process identity when the master process runs as root.
+- When PHP-FPM is not running as root, pool `user` and `group` directives are ignored.
+- PHP-FPM requires the `--allow-to-run-as-root` startup option to permit a pool to run as root.
+
+The actual service command and runtime process identity must therefore be verified before determining whether the configuration represents an active security exposure.
+
+**Recommended action**
+
+1. Review the affected pool configuration.
+2. Verify the PHP-FPM service startup command and check whether `--allow-to-run-as-root` is present.
+3. Verify the master and worker process identities.
+4. Configure each application pool to use a dedicated, unprivileged Unix account.
+5. Grant the account only the filesystem and application permissions it requires.
+
+**PSAMT limitation**
+
+The current implementation detects explicit `root` and numeric UID `0` values in pool configuration settings. It does not resolve arbitrary usernames against the system account database to identify other accounts that may have UID `0`.
+
+The finding is therefore reported as `NEEDS_REVIEW`, not as a confirmed runtime vulnerability.
+
 ## 8. Understanding PSAMT Findings
 
 PHP-FPM findings should be interpreted based on the evidence collected.
@@ -437,6 +500,7 @@ PHP-FPM findings should be interpreted based on the evidence collected.
 | FPM-003 | Configuration read error | Review file availability and scanner access. |
 | FPM-004 | Include configuration requires review | Review include paths and include processing errors. |
 | FPM-005 | World-writable configuration permissions | Review file and directory ownership and permissions. |
+| FPM-006 | PHP-FPM pool configured to run as root (HIGH, NEEDS_REVIEW) | Review the pool user and service runtime identity. |
 
 ### Finding Status
 
