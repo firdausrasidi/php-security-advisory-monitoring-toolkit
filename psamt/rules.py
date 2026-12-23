@@ -314,6 +314,33 @@ def evaluate(php: dict, fpm: dict):
                 status="NEEDS_REVIEW",
             )
 
+        # OPC-007: Review disabled OPcache permission validation.
+        validate_permission = opcache_config.get(
+            "opcache.validate_permission"
+        )
+
+        if (
+            opcache.get("Zend OPcache", {}).get("available")
+            and isinstance(validate_permission, str)
+            and validate_permission.strip() == "0"
+        ):
+            add(
+                "OPC-007",
+                "INFO",
+                "OPcache file permission validation is disabled",
+                (
+                    "opcache.validate_permission=0 "
+                    "(PHP CLI configuration)."
+                ),
+                "Review whether the PHP environment shares "
+                "OPcache across different system users. "
+                "Consider enabling opcache.validate_permission "
+                "where appropriate. Verify the effective "
+                "configuration in PHP-FPM or the web SAPI "
+                "before making changes.",
+                status="NEEDS_REVIEW",
+            )
+
         mysql = php.get("mysql", {})
 
         if (

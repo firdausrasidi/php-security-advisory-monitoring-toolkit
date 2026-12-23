@@ -1356,3 +1356,155 @@ def test_opc_006_does_not_flag_when_opcache_is_unavailable():
     assert not any(
         x["rule_id"] == "OPC-006" for x in result
     )
+
+
+def test_opc_007_detects_disabled_permission_validation():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.validate_permission": "0",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    finding = next(
+        x for x in result if x["rule_id"] == "OPC-007"
+    )
+
+    assert finding["severity"] == "INFO"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert "opcache.validate_permission=0" in finding["evidence"]
+
+
+def test_opc_007_does_not_flag_enabled_permission_validation():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.validate_permission": "1",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-007" for x in result
+    )
+
+
+def test_opc_007_ignores_empty_permission_validation():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.validate_permission": "",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-007" for x in result
+    )
+
+
+def test_opc_007_ignores_missing_permission_validation():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {},
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-007" for x in result
+    )
+
+
+def test_opc_007_ignores_invalid_permission_validation():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.validate_permission": "invalid",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-007" for x in result
+    )
+
+
+def test_opc_007_does_not_flag_when_opcache_is_unavailable():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": False},
+            "configuration": {
+                "opcache.validate_permission": "0",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-007" for x in result
+    )

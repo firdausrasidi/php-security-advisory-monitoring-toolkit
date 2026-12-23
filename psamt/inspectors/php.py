@@ -12,6 +12,7 @@ OPCACHE_DIRECTIVES = [
     "opcache.memory_consumption",
     "opcache.max_accelerated_files",
     "opcache.validate_timestamps",
+    "opcache.validate_permission",
     "opcache.revalidate_freq",
     "opcache.enable_file_override",
     "opcache.restrict_api",
