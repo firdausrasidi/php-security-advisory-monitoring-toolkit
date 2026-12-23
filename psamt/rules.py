@@ -25,9 +25,34 @@ def is_world_writable(mode):
     return bool(permission_bits & 0o002)
 
 
+def is_root_user(value):
+    """
+    Identify PHP-FPM pool user values that explicitly
+    refer to the root account or UID 0.
+
+    Returns False for missing or invalid values.
+    """
+    if not isinstance(value, str):
+        return False
+
+    normalized = value.strip().lower()
+
+    if normalized == "root":
+        return True
+
+    if normalized.isdigit():
+        try:
+            return int(normalized) == 0
+        except ValueError:
+            return False
+
+    return False
+
+
 def evaluate(php: dict, fpm: dict):
     findings = []
     fpm_005_seen = set()
+    fpm_006_seen = set()
 
     def add(
         rule_id,
@@ -254,8 +279,50 @@ def evaluate(php: dict, fpm: dict):
                         status="NEEDS_REVIEW",
                     )
 
+        # FPM-006: Review PHP-FPM pools running as root.
         for setting in cfg.get("settings", []):
-            if setting["key"] != "listen":
+            if setting.get("key") != "user":
+                continue
+
+            pool_name = setting.get("section")
+            user_value = setting.get("value", "")
+
+            # Only evaluate settings belonging to a named pool.
+            if not isinstance(pool_name, str) or not pool_name.strip():
+                continue
+
+            if not is_root_user(user_value):
+                continue
+
+            source = setting.get("source", cfg.get("path", "Unknown"))
+
+            finding_key = (source, pool_name.strip())
+
+            if finding_key in fpm_006_seen:
+                continue
+
+            fpm_006_seen.add(finding_key)
+
+            add(
+                "FPM-006",
+                "HIGH",
+                "PHP-FPM pool is configured to run as root",
+                (
+                    f"Pool: {pool_name}, "
+                    f"user={user_value}, "
+                    f"source={source}"
+                ),
+                "Review the PHP-FPM pool identity. "
+                "Use a dedicated unprivileged Unix account "
+                "with only the permissions required by the application. "
+                "Verify the effective runtime identity and whether "
+                "PHP-FPM explicitly permits pools to run as root.",
+                status="NEEDS_REVIEW",
+            )
+
+        # FPM-002: Review wildcard listener configuration.
+        for setting in cfg.get("settings", []):
+            if setting.get("key") != "listen":
                 continue
 
             value = setting["value"].strip()

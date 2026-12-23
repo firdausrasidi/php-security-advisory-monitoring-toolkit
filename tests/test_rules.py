@@ -357,3 +357,144 @@ def test_fpm_005_deduplicates_shared_config_directory():
     ]
 
     assert len(findings) == 1
+
+
+def test_fpm_006_detects_root_pool_user():
+    result = evaluate(
+        {"available": True},
+        {
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.d/www.conf",
+                    "settings": [
+                        {
+                            "source": "/etc/php-fpm.d/www.conf",
+                            "section": "www",
+                            "key": "user",
+                            "value": "root",
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    findings = [
+        x for x in result if x["rule_id"] == "FPM-006"
+    ]
+
+    assert len(findings) == 1
+    assert findings[0]["severity"] == "HIGH"
+    assert findings[0]["status"] == "NEEDS_REVIEW"
+
+
+def test_fpm_006_detects_numeric_root_user():
+    for user_value in ("0", "0000"):
+        result = evaluate(
+            {"available": True},
+            {
+                "config_files": [
+                    {
+                        "path": "/etc/php-fpm.d/www.conf",
+                        "settings": [
+                            {
+                                "source": "/etc/php-fpm.d/www.conf",
+                                "section": "www",
+                                "key": "user",
+                                "value": user_value,
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+
+        assert any(
+            x["rule_id"] == "FPM-006"
+            for x in result
+        )
+
+
+def test_fpm_006_does_not_flag_unprivileged_pool_user():
+    result = evaluate(
+        {"available": True},
+        {
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.d/www.conf",
+                    "settings": [
+                        {
+                            "source": "/etc/php-fpm.d/www.conf",
+                            "section": "www",
+                            "key": "user",
+                            "value": "apache",
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    assert not any(
+        x["rule_id"] == "FPM-006"
+        for x in result
+    )
+
+
+def test_fpm_006_ignores_user_setting_without_pool_section():
+    result = evaluate(
+        {"available": True},
+        {
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.conf",
+                    "settings": [
+                        {
+                            "source": "/etc/php-fpm.conf",
+                            "section": None,
+                            "key": "user",
+                            "value": "root",
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    assert not any(
+        x["rule_id"] == "FPM-006"
+        for x in result
+    )
+
+
+def test_fpm_006_deduplicates_repeated_root_pool_settings():
+    result = evaluate(
+        {"available": True},
+        {
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.d/www.conf",
+                    "settings": [
+                        {
+                            "source": "/etc/php-fpm.d/www.conf",
+                            "section": "www",
+                            "key": "user",
+                            "value": "root",
+                        },
+                        {
+                            "source": "/etc/php-fpm.d/www.conf",
+                            "section": "www",
+                            "key": "user",
+                            "value": "root",
+                        },
+                    ],
+                }
+            ]
+        },
+    )
+
+    findings = [
+        x for x in result if x["rule_id"] == "FPM-006"
+    ]
+
+    assert len(findings) == 1
