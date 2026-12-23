@@ -1,16 +1,126 @@
+import json
 import re
 import shutil
 import subprocess
 
+
+OPCACHE_DIRECTIVES = [
+    "opcache.enable",
+    "opcache.enable_cli",
+    "opcache.memory_consumption",
+    "opcache.max_accelerated_files",
+    "opcache.validate_timestamps",
+    "opcache.revalidate_freq",
+]
+
+
 def run_readonly(args, timeout=8):
     try:
-        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
-        return {"returncode": p.returncode, "stdout": p.stdout.strip(), "stderr": p.stderr.strip()}
+        p = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return {
+            "returncode": p.returncode,
+            "stdout": p.stdout.strip(),
+            "stderr": p.stderr.strip(),
+        }
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"returncode": None, "stdout": "", "stderr": str(exc)}
+        return {
+            "returncode": None,
+            "stdout": "",
+            "stderr": str(exc),
+        }
+
+
+def is_php_ini_enabled(value):
+    """Interpret common enabled values returned by ini_get()."""
+    if not isinstance(value, str):
+        return False
+
+    return value.strip().lower() in {
+        "1",
+        "on",
+        "yes",
+        "true",
+    }
+
+
+def inspect_opcache(binary):
+    extension = run_readonly(
+        [binary, "--ri", "Zend OPcache"]
+    )
+
+    result = {
+        "Zend OPcache": {
+            "available": extension["returncode"] == 0,
+            "summary": (
+                extension["stdout"][:1200]
+                if extension["returncode"] == 0
+                else None
+            ),
+        },
+        "configuration": {},
+        "enabled_for_cli": None,
+    }
+
+    if extension["returncode"] != 0:
+        return result
+
+    php_code = (
+        '$keys = ' + json.dumps(OPCACHE_DIRECTIVES) + ';'
+        '$config = [];'
+        'foreach ($keys as $key) {'
+        '    $config[$key] = ini_get($key);'
+        '}'
+        'echo json_encode($config);'
+    )
+
+    config_result = run_readonly(
+        [binary, "-r", php_code]
+    )
+
+    if config_result["returncode"] != 0:
+        result["configuration_error"] = (
+            config_result["stderr"]
+            or "Unable to read OPcache configuration."
+        )
+        return result
+
+    try:
+        configuration = json.loads(config_result["stdout"])
+    except (json.JSONDecodeError, TypeError):
+        result["configuration_error"] = (
+            "Unable to parse OPcache configuration output."
+        )
+        return result
+
+    if not isinstance(configuration, dict):
+        result["configuration_error"] = (
+            "Unexpected OPcache configuration format."
+        )
+        return result
+
+    result["configuration"] = configuration
+
+    result["enabled_for_cli"] = (
+        is_php_ini_enabled(
+            configuration.get("opcache.enable")
+        )
+        and is_php_ini_enabled(
+            configuration.get("opcache.enable_cli")
+        )
+    )
+
+    return result
+
 
 def inspect_php():
     binary = shutil.which("php")
+
     result = {
         "available": bool(binary),
         "binary": binary,
@@ -25,49 +135,92 @@ def inspect_php():
         "opcache": {},
         "errors": [],
     }
+
     if not binary:
-        result["errors"].append("PHP CLI binary not found in PATH")
+        result["errors"].append(
+            "PHP CLI binary not found in PATH"
+        )
         return result
 
     v = run_readonly([binary, "-v"])
-    result["version_full"] = v["stdout"].splitlines()[0] if v["stdout"] else None
-    match = re.search(r"PHP\s+(\d+\.\d+\.\d+)", v["stdout"])
-    result["version"] = match.group(1) if match else None
+    result["version_full"] = (
+        v["stdout"].splitlines()[0]
+        if v["stdout"]
+        else None
+    )
+
+    match = re.search(
+        r"PHP\s+(\d+\.\d+\.\d+)",
+        v["stdout"],
+    )
+    result["version"] = (
+        match.group(1) if match else None
+    )
 
     ini = run_readonly([binary, "--ini"])
+
     for line in ini["stdout"].splitlines():
         if "Loaded Configuration File:" in line:
             value = line.split(":", 1)[1].strip()
-            result["loaded_ini"] = None if value == "(none)" else value
+            result["loaded_ini"] = (
+                None if value == "(none)" else value
+            )
+
         elif "Scan for additional .ini files in:" in line:
             value = line.split(":", 1)[1].strip()
-            result["scanned_ini"] = None if value == "(none)" else value
+            result["scanned_ini"] = (
+                None if value == "(none)" else value
+            )
 
     info = run_readonly([binary, "-i"])
+
     for line in info["stdout"].splitlines():
         if line.lower().startswith("server api =>"):
-            result["sapi"] = line.split("=>", 1)[1].strip()
+            result["sapi"] = (
+                line.split("=>", 1)[1].strip()
+            )
             break
 
     modules = run_readonly([binary, "-m"])
+
     result["extensions"] = sorted({
-        line.strip() for line in modules["stdout"].splitlines()
+        line.strip()
+        for line in modules["stdout"].splitlines()
         if line.strip() and not line.startswith("[")
     })
 
     for key in [
-        "expose_php", "display_errors", "display_startup_errors",
-        "allow_url_include", "allow_url_fopen", "cgi.fix_pathinfo",
-        "disable_functions", "open_basedir", "log_errors"
+        "expose_php",
+        "display_errors",
+        "display_startup_errors",
+        "allow_url_include",
+        "allow_url_fopen",
+        "cgi.fix_pathinfo",
+        "disable_functions",
+        "open_basedir",
+        "log_errors",
     ]:
-        r = run_readonly([binary, "-r", f'echo ini_get("{key}");'])
+        r = run_readonly([
+            binary,
+            "-r",
+            f'echo ini_get("{key}");',
+        ])
+
         if r["returncode"] == 0:
             result["directives"][key] = r["stdout"]
 
-    for ext in ["mysqli", "pdo_mysql", "Zend OPcache"]:
+    for ext in ["mysqli", "pdo_mysql"]:
         r = run_readonly([binary, "--ri", ext])
-        result["mysql" if ext in ("mysqli", "pdo_mysql") else "opcache"][ext] = {
+
+        result["mysql"][ext] = {
             "available": r["returncode"] == 0,
-            "summary": r["stdout"][:1200] if r["returncode"] == 0 else None
+            "summary": (
+                r["stdout"][:1200]
+                if r["returncode"] == 0
+                else None
+            ),
         }
+
+    result["opcache"] = inspect_opcache(binary)
+
     return result
