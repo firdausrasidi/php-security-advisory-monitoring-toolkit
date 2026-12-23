@@ -187,6 +187,28 @@ def evaluate(php: dict, fpm: dict):
                 status="NEEDS_REVIEW",
             )
 
+        # OPC-003: Review OPcache disabled for PHP CLI.
+        enabled_for_cli = opcache.get("enabled_for_cli")
+
+        if (
+            opcache.get("Zend OPcache", {}).get("available")
+            and enabled_for_cli is False
+        ):
+            add(
+                "OPC-003",
+                "INFO",
+                "OPcache is not enabled for PHP CLI",
+                (
+                    "OPcache is available but not enabled "
+                    "for PHP CLI."
+                ),
+                "Review whether OPcache is required for CLI "
+                "workloads. PHP CLI commonly runs without OPcache. "
+                "This finding does not indicate the OPcache state "
+                "of PHP-FPM or the web SAPI.",
+                status="NEEDS_REVIEW",
+            )
+
         mysql = php.get("mysql", {})
 
         if (

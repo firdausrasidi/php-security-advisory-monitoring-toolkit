@@ -752,3 +752,104 @@ def test_opc_002_does_not_flag_when_opcache_is_unavailable():
     assert not any(
         x["rule_id"] == "OPC-002" for x in result
     )
+
+
+def test_opc_003_detects_opcache_disabled_for_cli():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "enabled_for_cli": False,
+            "configuration": {},
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    finding = next(
+        x for x in result if x["rule_id"] == "OPC-003"
+    )
+
+    assert finding["severity"] == "INFO"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert "PHP CLI" in finding["evidence"]
+    assert "PHP-FPM" in finding["recommendation"]
+
+
+def test_opc_003_does_not_flag_opcache_enabled_for_cli():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "enabled_for_cli": True,
+            "configuration": {},
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-003" for x in result
+    )
+
+
+def test_opc_003_does_not_flag_when_cli_status_is_unknown():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "enabled_for_cli": None,
+            "configuration": {},
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-003" for x in result
+    )
+
+
+def test_opc_003_does_not_flag_when_opcache_is_unavailable():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": False},
+            "enabled_for_cli": False,
+            "configuration": {},
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-003" for x in result
+    )
