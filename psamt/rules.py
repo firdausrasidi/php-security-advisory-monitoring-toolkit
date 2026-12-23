@@ -1,49 +1,288 @@
+def is_world_writable(mode):
+    """
+    Check whether filesystem permission mode allows
+    write access to everyone.
+
+    Accepts octal strings such as '0o666' and '666'.
+    Returns False when the mode is unavailable or invalid.
+    """
+    if not isinstance(mode, str):
+        return False
+
+    normalized_mode = mode.strip().lower()
+
+    if normalized_mode.startswith("0o"):
+        normalized_mode = normalized_mode[2:]
+
+    try:
+        permission_bits = int(normalized_mode, 8)
+    except ValueError:
+        return False
+
+    if not 0 <= permission_bits <= 0o7777:
+        return False
+
+    return bool(permission_bits & 0o002)
+
+
 def evaluate(php: dict, fpm: dict):
     findings = []
-    def add(rule_id, severity, title, evidence, recommendation, status="OPEN"):
+    fpm_005_seen = set()
+
+    def add(
+        rule_id,
+        severity,
+        title,
+        evidence,
+        recommendation,
+        status="OPEN",
+    ):
         findings.append({
-            "rule_id": rule_id, "severity": severity, "title": title,
-            "evidence": str(evidence), "recommendation": recommendation,
-            "status": status
+            "rule_id": rule_id,
+            "severity": severity,
+            "title": title,
+            "evidence": str(evidence),
+            "recommendation": recommendation,
+            "status": status,
         })
 
+    # ---------------------------------------------------------
+    # PHP CLI checks
+    # ---------------------------------------------------------
     if not php.get("available"):
-        add("PHP-000", "HIGH", "PHP CLI not detected",
+        add(
+            "PHP-000",
+            "HIGH",
+            "PHP CLI not detected",
             "No PHP CLI binary found in PATH.",
-            "Verify the PHP runtime used by the web server; CLI absence does not prove web PHP is absent.")
-        return findings
+            "Verify the PHP runtime used by the web server; "
+            "CLI absence does not prove web PHP is absent.",
+        )
+    else:
+        directives = php.get("directives", {})
 
-    directives = php.get("directives", {})
-    if directives.get("expose_php", "").lower() in ("1", "on", "true"):
-        add("PHP-003", "LOW", "expose_php is enabled", directives["expose_php"],
-            "Consider disabling version disclosure where operationally appropriate.")
-    if directives.get("display_errors", "").lower() in ("1", "on", "true"):
-        add("PHP-004", "MEDIUM", "display_errors is enabled",
-            directives["display_errors"],
-            "For production web workloads, disable display_errors and log errors securely.")
-    if directives.get("allow_url_include", "").lower() in ("1", "on", "true"):
-        add("PHP-005", "HIGH", "allow_url_include is enabled",
-            directives["allow_url_include"],
-            "Disable allow_url_include unless a documented compatibility requirement exists.")
-    if not php.get("opcache", {}).get("Zend OPcache", {}).get("available"):
-        add("OPC-001", "INFO", "OPcache not detected",
-            "Zend OPcache module was not reported by PHP CLI.",
-            "Confirm whether OPcache is enabled in the actual web SAPI; CLI and FPM may differ.",
-            status="NEEDS_REVIEW")
-    if not php.get("mysql", {}).get("mysqli", {}).get("available") and not php.get("mysql", {}).get("pdo_mysql", {}).get("available"):
-        add("DB-001", "INFO", "No MySQL PHP driver detected",
-            "Neither mysqli nor pdo_mysql was reported by PHP CLI.",
-            "Install only the database driver required by the application.",
-            status="NEEDS_REVIEW")
-    if not fpm.get("active_services") and not fpm.get("config_files"):
-        add("FPM-000", "INFO", "PHP-FPM not detected",
-            "No known active FPM service or common configuration file was found.",
-            "Check whether the web workload uses Apache mod_php, another FPM service name, or a custom installation.",
-            status="NEEDS_REVIEW")
-    for cfg in fpm.get("config_files", []):
+        if directives.get("expose_php", "").lower() in (
+            "1", "on", "true"
+        ):
+            add(
+                "PHP-003",
+                "LOW",
+                "expose_php is enabled",
+                directives["expose_php"],
+                "Consider disabling version disclosure where "
+                "operationally appropriate.",
+            )
+
+        if directives.get("display_errors", "").lower() in (
+            "1", "on", "true"
+        ):
+            add(
+                "PHP-004",
+                "MEDIUM",
+                "display_errors is enabled",
+                directives["display_errors"],
+                "For production web workloads, disable "
+                "display_errors and log errors securely.",
+            )
+
+        if directives.get("allow_url_include", "").lower() in (
+            "1", "on", "true"
+        ):
+            add(
+                "PHP-005",
+                "HIGH",
+                "allow_url_include is enabled",
+                directives["allow_url_include"],
+                "Disable allow_url_include unless a documented "
+                "compatibility requirement exists.",
+            )
+
+        if not php.get("opcache", {}).get(
+            "Zend OPcache", {}
+        ).get("available"):
+            add(
+                "OPC-001",
+                "INFO",
+                "OPcache not detected",
+                "Zend OPcache module was not reported by PHP CLI.",
+                "Confirm whether OPcache is enabled in the actual "
+                "web SAPI; CLI and FPM may differ.",
+                status="NEEDS_REVIEW",
+            )
+
+        mysql = php.get("mysql", {})
+
+        if (
+            not mysql.get("mysqli", {}).get("available")
+            and not mysql.get("pdo_mysql", {}).get("available")
+        ):
+            add(
+                "DB-001",
+                "INFO",
+                "No MySQL PHP driver detected",
+                "Neither mysqli nor pdo_mysql was reported by PHP CLI.",
+                "Install only the database driver required by "
+                "the application.",
+                status="NEEDS_REVIEW",
+            )
+
+    # ---------------------------------------------------------
+    # PHP-FPM checks - independent of PHP CLI availability
+    # ---------------------------------------------------------
+    services = fpm.get("services", [])
+    active_services = fpm.get("active_services", [])
+    config_files = fpm.get("config_files", [])
+
+    if not services and not active_services and not config_files:
+        add(
+            "FPM-000",
+            "INFO",
+            "PHP-FPM not detected",
+            "No recognised PHP-FPM systemd service or common "
+            "configuration file was found.",
+            "Check whether the web workload uses Apache mod_php, "
+            "a custom FPM service name, or a non-standard "
+            "configuration path.",
+            status="NEEDS_REVIEW",
+        )
+
+    elif services and not active_services:
+        add(
+            "FPM-001",
+            "INFO",
+            "PHP-FPM service is not active",
+            "; ".join(
+                f'{service["name"]}: {service["active_state"]}'
+                for service in services
+            ),
+            "Verify whether PHP-FPM is expected to be running "
+            "on this server.",
+            status="NEEDS_REVIEW",
+        )
+
+    # Check configuration files.
+    for cfg in config_files:
+        if cfg.get("error"):
+            add(
+                "FPM-003",
+                "INFO",
+                "PHP-FPM configuration could not be read",
+                f'{cfg["path"]}: {cfg["error"]}',
+                "Check file permissions and verify that the "
+                "configuration file is accessible to the scanner.",
+                status="NEEDS_REVIEW",
+            )
+            continue
+
+        for include_error in cfg.get("include_errors", []):
+            add(
+                "FPM-004",
+                "INFO",
+                "PHP-FPM include configuration requires review",
+                (
+                    f'{include_error.get("path")}: '
+                    f'{include_error.get("message")}'
+                ),
+                "Verify the include path, file permissions, "
+                "and configuration file references.",
+                status="NEEDS_REVIEW",
+            )
+
+        # FPM-005: Review world-writable configuration permissions.
+        for metadata in cfg.get("file_metadata", []):
+            file_path = metadata.get("path", "Unknown path")
+            file_mode = metadata.get("mode")
+
+            # Check configuration file permissions.
+            if is_world_writable(file_mode):
+                finding_key = ("file", file_path)
+
+                if finding_key not in fpm_005_seen:
+                    fpm_005_seen.add(finding_key)
+
+                    add(
+                        "FPM-005",
+                        "MEDIUM",
+                        "PHP-FPM configuration file is world-writable",
+                        (
+                            f'{file_path}: '
+                            f'mode={file_mode}'
+                        ),
+                        "Review the file owner and permissions. "
+                        "Restrict write access to trusted administrators "
+                        "and ensure PHP-FPM configuration files cannot "
+                        "be modified by untrusted local users.",
+                        status="NEEDS_REVIEW",
+                    )
+
+            # Check the immediate parent directory.
+            parent_directories = metadata.get(
+                "parent_directories", []
+            )
+
+            if not parent_directories:
+                continue
+
+            parent = parent_directories[0]
+
+            if (
+                parent.get("is_directory")
+                and is_world_writable(parent.get("mode"))
+            ):
+                directory_path = parent.get(
+                    "path", "Unknown directory"
+                )
+
+                finding_key = ("directory", directory_path)
+
+                if finding_key not in fpm_005_seen:
+                    fpm_005_seen.add(finding_key)
+
+                    add(
+                        "FPM-005",
+                        "MEDIUM",
+                        "PHP-FPM configuration directory is world-writable",
+                        (
+                            f'{directory_path}: '
+                            f'mode={parent.get("mode")}, '
+                            f'configuration={file_path}'
+                        ),
+                        "Review the directory owner and permissions. "
+                        "Ensure untrusted local users cannot create, "
+                        "replace or manipulate PHP-FPM configuration "
+                        "files in this directory.",
+                        status="NEEDS_REVIEW",
+                    )
+
         for setting in cfg.get("settings", []):
-            if setting["key"] == "listen" and setting["value"].startswith(("0.0.0.0:", "[::]:")):
-                add("FPM-002", "HIGH", "PHP-FPM listens on a wildcard address",
-                    f'{cfg["path"]}: listen={setting["value"]}',
-                    "Restrict FPM to a protected Unix socket or explicitly controlled private interface; verify firewall and trust boundaries.")
+            if setting["key"] != "listen":
+                continue
+
+            value = setting["value"].strip()
+            is_wildcard = (
+                value.startswith("0.0.0.0:")
+                or value.startswith("[::]:")
+                or value.startswith("*:")
+                or value == "*"
+                or value == "0.0.0.0"
+                or value == "[::]"
+            )
+
+            if is_wildcard:
+                add(
+                    "FPM-002",
+                    "HIGH",
+                    "PHP-FPM may listen on a wildcard address",
+                    (
+                        f'{cfg["path"]}: '
+                        f'section={setting.get("section")}, '
+                        f'listen={value}'
+                    ),
+                    "Verify the network exposure, firewall rules "
+                    "and trust boundaries. Prefer a protected "
+                    "Unix socket or a specifically controlled "
+                    "private interface where appropriate.",
+                    status="NEEDS_REVIEW",
+                )
+
     return findings

@@ -1,15 +1,359 @@
-from psamt.rules import evaluate
+
+from psamt.rules import evaluate, is_world_writable
+
 
 def test_display_errors_creates_medium_finding():
     php = {
         "available": True,
         "directives": {"display_errors": "1"},
         "opcache": {"Zend OPcache": {"available": True}},
-        "mysql": {"mysqli": {"available": True}, "pdo_mysql": {"available": True}}
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
     }
-    result = evaluate(php, {"active_services": ["php-fpm"], "config_files": []})
-    assert any(x["rule_id"] == "PHP-004" and x["severity"] == "MEDIUM" for x in result)
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert any(
+        x["rule_id"] == "PHP-004"
+        and x["severity"] == "MEDIUM"
+        for x in result
+    )
+
 
 def test_no_php_cli_is_reported():
     result = evaluate({"available": False}, {})
-    assert result[0]["rule_id"] == "PHP-000"
+
+    assert any(x["rule_id"] == "PHP-000" for x in result)
+
+
+def test_fpm_is_not_reported_missing_when_active_service_exists():
+    result = evaluate(
+        {"available": False},
+        {
+            "active_services": ["php-fpm"],
+            "config_files": [],
+        },
+    )
+
+    assert not any(x["rule_id"] == "FPM-000" for x in result)
+
+
+def test_fpm_checks_continue_when_php_cli_is_missing():
+    result = evaluate(
+        {"available": False},
+        {
+            "active_services": ["php-fpm"],
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.d/www.conf",
+                    "settings": [
+                        {
+                            "section": "www",
+                            "key": "listen",
+                            "value": "0.0.0.0:9000",
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+
+    rule_ids = [x["rule_id"] for x in result]
+
+    assert "PHP-000" in rule_ids
+    assert "FPM-002" in rule_ids
+
+
+def test_fpm_wildcard_listener_requires_review():
+    result = evaluate(
+        {"available": True},
+        {
+            "active_services": ["php-fpm"],
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.d/www.conf",
+                    "settings": [
+                        {
+                            "section": "www",
+                            "key": "listen",
+                            "value": "0.0.0.0:9000",
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+
+    finding = next(
+        x for x in result if x["rule_id"] == "FPM-002"
+    )
+
+    assert finding["status"] == "NEEDS_REVIEW"
+
+
+def test_unix_socket_does_not_trigger_wildcard_finding():
+    result = evaluate(
+        {"available": True},
+        {
+            "active_services": ["php-fpm"],
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.d/www.conf",
+                    "settings": [
+                        {
+                            "section": "www",
+                            "key": "listen",
+                            "value": "/run/php-fpm/www.sock",
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+
+    assert not any(x["rule_id"] == "FPM-002" for x in result)
+
+
+def test_fpm_configuration_read_error_requires_review():
+    result = evaluate(
+        {"available": True},
+        {
+            "active_services": ["php-fpm"],
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.d/www.conf",
+                    "error": "Permission denied",
+                    "settings": [],
+                }
+            ],
+        },
+    )
+
+    finding = next(
+        x for x in result if x["rule_id"] == "FPM-003"
+    )
+
+    assert finding["status"] == "NEEDS_REVIEW"
+
+
+def test_fpm_include_error_requires_review():
+    result = evaluate(
+        {"available": True},
+        {
+            "active_services": ["php-fpm"],
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.conf",
+                    "settings": [],
+                    "include_errors": [
+                        {
+                            "path": "/etc/php-fpm.conf",
+                            "message": "Include pattern matched no files",
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+
+    finding = next(
+        x for x in result if x["rule_id"] == "FPM-004"
+    )
+
+    assert finding["status"] == "NEEDS_REVIEW"
+
+
+def test_is_world_writable_detects_world_writable_modes():
+    assert is_world_writable("0o666") is True
+    assert is_world_writable("0o777") is True
+    assert is_world_writable("0o1777") is True
+
+
+def test_is_world_writable_rejects_safe_modes():
+    assert is_world_writable("0o640") is False
+    assert is_world_writable("0o750") is False
+    assert is_world_writable("0o700") is False
+
+
+def test_is_world_writable_handles_invalid_modes():
+    assert is_world_writable(None) is False
+    assert is_world_writable("") is False
+    assert is_world_writable("invalid") is False
+    assert is_world_writable("0o888") is False
+    assert is_world_writable("0o10000") is False
+
+
+def test_fpm_005_detects_world_writable_config_file():
+    result = evaluate(
+        {"available": True},
+        {
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.conf",
+                    "settings": [],
+                    "file_metadata": [
+                        {
+                            "path": "/etc/php-fpm.conf",
+                            "mode": "0o666",
+                            "parent_directories": [],
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    findings = [x for x in result if x["rule_id"] == "FPM-005"]
+
+    assert len(findings) == 1
+    assert findings[0]["status"] == "NEEDS_REVIEW"
+    assert "file" in findings[0]["title"].lower()
+
+
+def test_fpm_005_detects_world_writable_config_directory():
+    result = evaluate(
+        {"available": True},
+        {
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.conf",
+                    "settings": [],
+                    "file_metadata": [
+                        {
+                            "path": "/etc/php-fpm.conf",
+                            "mode": "0o640",
+                            "parent_directories": [
+                                {
+                                    "path": "/etc",
+                                    "mode": "0o777",
+                                    "is_directory": True,
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    findings = [x for x in result if x["rule_id"] == "FPM-005"]
+
+    assert len(findings) == 1
+    assert findings[0]["status"] == "NEEDS_REVIEW"
+    assert "directory" in findings[0]["title"].lower()
+
+
+def test_fpm_005_does_not_flag_safe_permissions():
+    result = evaluate(
+        {"available": True},
+        {
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.conf",
+                    "settings": [],
+                    "file_metadata": [
+                        {
+                            "path": "/etc/php-fpm.conf",
+                            "mode": "0o640",
+                            "parent_directories": [
+                                {
+                                    "path": "/etc",
+                                    "mode": "0o750",
+                                    "is_directory": True,
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    assert not any(x["rule_id"] == "FPM-005" for x in result)
+
+
+def test_fpm_005_deduplicates_repeated_config_file_metadata():
+    result = evaluate(
+        {"available": True},
+        {
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.conf",
+                    "settings": [],
+                    "file_metadata": [
+                        {
+                            "path": "/etc/php-fpm.conf",
+                            "mode": "0o666",
+                            "parent_directories": [],
+                        },
+                        {
+                            "path": "/etc/php-fpm.conf",
+                            "mode": "0o666",
+                            "parent_directories": [],
+                        },
+                    ],
+                }
+            ]
+        },
+    )
+
+    findings = [
+        x for x in result
+        if x["rule_id"] == "FPM-005"
+    ]
+
+    assert len(findings) == 1
+
+
+def test_fpm_005_deduplicates_shared_config_directory():
+    shared_directory = {
+        "path": "/etc/php-fpm.d",
+        "mode": "0o777",
+        "is_directory": True,
+    }
+
+    result = evaluate(
+        {"available": True},
+        {
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.d/www.conf",
+                    "settings": [],
+                    "file_metadata": [
+                        {
+                            "path": "/etc/php-fpm.d/www.conf",
+                            "mode": "0o640",
+                            "parent_directories": [
+                                shared_directory
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "path": "/etc/php-fpm.d/monitoring.conf",
+                    "settings": [],
+                    "file_metadata": [
+                        {
+                            "path": "/etc/php-fpm.d/monitoring.conf",
+                            "mode": "0o640",
+                            "parent_directories": [
+                                shared_directory
+                            ],
+                        }
+                    ],
+                },
+            ]
+        },
+    )
+
+    findings = [
+        x for x in result
+        if x["rule_id"] == "FPM-005"
+    ]
+
+    assert len(findings) == 1
