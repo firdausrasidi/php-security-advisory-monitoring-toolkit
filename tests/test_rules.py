@@ -498,3 +498,178 @@ def test_fpm_006_deduplicates_repeated_root_pool_settings():
     ]
 
     assert len(findings) == 1
+
+
+def test_fpm_007_detects_clear_env_no():
+    result = evaluate(
+        {"available": True},
+        {
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.d/www.conf",
+                    "settings": [
+                        {
+                            "source": "/etc/php-fpm.d/www.conf",
+                            "section": "www",
+                            "key": "clear_env",
+                            "value": "no",
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    findings = [
+        x for x in result if x["rule_id"] == "FPM-007"
+    ]
+
+    assert len(findings) == 1
+    assert findings[0]["severity"] == "MEDIUM"
+    assert findings[0]["status"] == "NEEDS_REVIEW"
+
+
+def test_fpm_007_detects_false_boolean_values():
+    for value in ("0", "none", "false", "off", ""):
+        result = evaluate(
+            {"available": True},
+            {
+                "config_files": [
+                    {
+                        "path": "/etc/php-fpm.d/www.conf",
+                        "settings": [
+                            {
+                                "source": "/etc/php-fpm.d/www.conf",
+                                "section": "www",
+                                "key": "clear_env",
+                                "value": value,
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+
+        assert any(
+            x["rule_id"] == "FPM-007"
+            for x in result
+        ), f"Expected FPM-007 for clear_env={value!r}"
+
+
+def test_fpm_007_does_not_flag_clear_env_yes():
+    result = evaluate(
+        {"available": True},
+        {
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.d/www.conf",
+                    "settings": [
+                        {
+                            "source": "/etc/php-fpm.d/www.conf",
+                            "section": "www",
+                            "key": "clear_env",
+                            "value": "yes",
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    assert not any(
+        x["rule_id"] == "FPM-007"
+        for x in result
+    )
+
+
+def test_fpm_007_ignores_global_clear_env_setting():
+    result = evaluate(
+        {"available": True},
+        {
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.conf",
+                    "settings": [
+                        {
+                            "source": "/etc/php-fpm.conf",
+                            "section": None,
+                            "key": "clear_env",
+                            "value": "no",
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    assert not any(
+        x["rule_id"] == "FPM-007"
+        for x in result
+    )
+
+
+def test_fpm_007_deduplicates_repeated_settings():
+    result = evaluate(
+        {"available": True},
+        {
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.d/www.conf",
+                    "settings": [
+                        {
+                            "source": "/etc/php-fpm.d/www.conf",
+                            "section": "www",
+                            "key": "clear_env",
+                            "value": "no",
+                        },
+                        {
+                            "source": "/etc/php-fpm.d/www.conf",
+                            "section": "www",
+                            "key": "clear_env",
+                            "value": "false",
+                        },
+                    ],
+                }
+            ]
+        },
+    )
+
+    findings = [
+        x for x in result if x["rule_id"] == "FPM-007"
+    ]
+
+    assert len(findings) == 1
+
+
+def test_fpm_007_checks_pools_independently():
+    result = evaluate(
+        {"available": True},
+        {
+            "config_files": [
+                {
+                    "path": "/etc/php-fpm.d/pools.conf",
+                    "settings": [
+                        {
+                            "source": "/etc/php-fpm.d/pools.conf",
+                            "section": "www",
+                            "key": "clear_env",
+                            "value": "no",
+                        },
+                        {
+                            "source": "/etc/php-fpm.d/pools.conf",
+                            "section": "api",
+                            "key": "clear_env",
+                            "value": "yes",
+                        },
+                    ],
+                }
+            ]
+        },
+    )
+
+    findings = [
+        x for x in result if x["rule_id"] == "FPM-007"
+    ]
+
+    assert len(findings) == 1
+    assert "www" in findings[0]["evidence"]

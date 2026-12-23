@@ -49,10 +49,31 @@ def is_root_user(value):
     return False
 
 
+def is_false_boolean(value):
+    """
+    Identify string values interpreted as false
+    by PHP-FPM boolean configuration directives.
+    """
+    if not isinstance(value, str):
+        return False
+
+    normalized = value.strip().lower()
+
+    return normalized in {
+        "",
+        "0",
+        "no",
+        "none",
+        "false",
+        "off",
+    }
+
+
 def evaluate(php: dict, fpm: dict):
     findings = []
     fpm_005_seen = set()
     fpm_006_seen = set()
+    fpm_007_seen = set()
 
     def add(
         rule_id,
@@ -317,6 +338,49 @@ def evaluate(php: dict, fpm: dict):
                 "with only the permissions required by the application. "
                 "Verify the effective runtime identity and whether "
                 "PHP-FPM explicitly permits pools to run as root.",
+                status="NEEDS_REVIEW",
+            )
+
+        # FPM-007: Review pools that do not clear inherited environment.
+        for setting in cfg.get("settings", []):
+            if setting.get("key") != "clear_env":
+                continue
+
+            pool_name = setting.get("section")
+
+            # Only evaluate settings belonging to a named pool.
+            if not isinstance(pool_name, str) or not pool_name.strip():
+                continue
+
+            value = setting.get("value")
+
+            if not is_false_boolean(value):
+                continue
+
+            source = setting.get("source", cfg.get("path", "Unknown"))
+
+            finding_key = (source, pool_name.strip())
+
+            if finding_key in fpm_007_seen:
+                continue
+
+            fpm_007_seen.add(finding_key)
+
+            add(
+                "FPM-007",
+                "MEDIUM",
+                "PHP-FPM pool does not clear inherited environment",
+                (
+                    f"Pool: {pool_name}, "
+                    f"clear_env={value!r}, "
+                    f"source={source}"
+                ),
+                "Review the environment variables inherited by "
+                "PHP-FPM workers. Enable clear_env unless there "
+                "is a documented requirement otherwise. "
+                "Pass only explicitly required variables through "
+                "the pool env[] configuration and avoid exposing "
+                "unnecessary secrets to worker processes.",
                 status="NEEDS_REVIEW",
             )
 
