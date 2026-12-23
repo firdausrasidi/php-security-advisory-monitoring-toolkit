@@ -209,6 +209,55 @@ def evaluate(php: dict, fpm: dict):
                 status="NEEDS_REVIEW",
             )
 
+        # OPC-004: Review OPcache capacity at minimum values.
+        memory_value = opcache_config.get(
+            "opcache.memory_consumption"
+        )
+        files_value = opcache_config.get(
+            "opcache.max_accelerated_files"
+        )
+
+        capacity_limits = []
+
+        try:
+            memory_mb = int(memory_value)
+        except (TypeError, ValueError):
+            memory_mb = None
+
+        try:
+            accelerated_files = int(files_value)
+        except (TypeError, ValueError):
+            accelerated_files = None
+
+        if memory_mb is not None and memory_mb <= 8:
+            capacity_limits.append(
+                f"opcache.memory_consumption={memory_mb} MB"
+            )
+
+        if accelerated_files is not None and accelerated_files <= 200:
+            capacity_limits.append(
+                "opcache.max_accelerated_files="
+                f"{accelerated_files}"
+            )
+
+        if (
+            opcache.get("Zend OPcache", {}).get("available")
+            and capacity_limits
+        ):
+            add(
+                "OPC-004",
+                "INFO",
+                "OPcache capacity is configured at minimum limits",
+                "; ".join(capacity_limits)
+                + " (PHP CLI configuration)",
+                "Review OPcache capacity against the application's "
+                "number of PHP scripts and memory requirements. "
+                "The minimum values are not necessarily inadequate. "
+                "Verify the effective configuration in PHP-FPM "
+                "or the web SAPI before making changes.",
+                status="NEEDS_REVIEW",
+            )
+
         mysql = php.get("mysql", {})
 
         if (

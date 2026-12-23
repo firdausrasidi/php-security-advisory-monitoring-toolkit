@@ -853,3 +853,169 @@ def test_opc_003_does_not_flag_when_opcache_is_unavailable():
     assert not any(
         x["rule_id"] == "OPC-003" for x in result
     )
+
+
+def test_opc_004_detects_minimum_memory_configuration():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.memory_consumption": "8",
+                "opcache.max_accelerated_files": "10000",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    finding = next(
+        x for x in result if x["rule_id"] == "OPC-004"
+    )
+
+    assert finding["severity"] == "INFO"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert "memory_consumption=8 MB" in finding["evidence"]
+
+
+def test_opc_004_detects_minimum_accelerated_files():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.memory_consumption": "128",
+                "opcache.max_accelerated_files": "200",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    finding = next(
+        x for x in result if x["rule_id"] == "OPC-004"
+    )
+
+    assert "max_accelerated_files=200" in finding["evidence"]
+
+
+def test_opc_004_reports_both_minimum_values_once():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.memory_consumption": "8",
+                "opcache.max_accelerated_files": "200",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    findings = [
+        x for x in result if x["rule_id"] == "OPC-004"
+    ]
+
+    assert len(findings) == 1
+    assert "memory_consumption=8 MB" in findings[0]["evidence"]
+    assert "max_accelerated_files=200" in findings[0]["evidence"]
+
+
+def test_opc_004_does_not_flag_higher_capacity_values():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.memory_consumption": "128",
+                "opcache.max_accelerated_files": "10000",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-004" for x in result
+    )
+
+
+def test_opc_004_ignores_missing_or_invalid_values():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.memory_consumption": None,
+                "opcache.max_accelerated_files": "unknown",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-004" for x in result
+    )
+
+
+def test_opc_004_does_not_flag_when_opcache_is_unavailable():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": False},
+            "configuration": {
+                "opcache.memory_consumption": "8",
+                "opcache.max_accelerated_files": "200",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-004" for x in result
+    )
