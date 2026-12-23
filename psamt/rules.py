@@ -156,6 +156,37 @@ def evaluate(php: dict, fpm: dict):
                 status="NEEDS_REVIEW",
             )
 
+        opcache = php.get("opcache", {})
+        opcache_config = opcache.get("configuration", {})
+
+        # OPC-002: Review disabled OPcache timestamp validation.
+        validate_timestamps = opcache_config.get(
+            "opcache.validate_timestamps"
+        )
+
+        if (
+            opcache.get("Zend OPcache", {}).get("available")
+            and isinstance(validate_timestamps, str)
+            and validate_timestamps.strip().lower()
+            in {"0", "off", "false", "no"}
+        ):
+            add(
+                "OPC-002",
+                "INFO",
+                "OPcache timestamp validation is disabled",
+                (
+                    "opcache.validate_timestamps="
+                    f"{validate_timestamps!r} "
+                    "(PHP CLI configuration)"
+                ),
+                "Review whether disabling timestamp validation "
+                "is intentional. Ensure the deployment process "
+                "invalidates OPcache or restarts the relevant PHP "
+                "runtime after code changes. Verify the effective "
+                "setting in the web SAPI or PHP-FPM configuration.",
+                status="NEEDS_REVIEW",
+            )
+
         mysql = php.get("mysql", {})
 
         if (

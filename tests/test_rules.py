@@ -673,3 +673,82 @@ def test_fpm_007_checks_pools_independently():
 
     assert len(findings) == 1
     assert "www" in findings[0]["evidence"]
+
+
+def test_opc_002_detects_disabled_timestamp_validation():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.validate_timestamps": "0",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    finding = next(
+        x for x in result if x["rule_id"] == "OPC-002"
+    )
+
+    assert finding["severity"] == "INFO"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert "PHP CLI configuration" in finding["evidence"]
+
+
+def test_opc_002_does_not_flag_enabled_timestamp_validation():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.validate_timestamps": "1",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-002" for x in result
+    )
+
+
+def test_opc_002_does_not_flag_when_opcache_is_unavailable():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": False},
+            "configuration": {
+                "opcache.validate_timestamps": "0",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-002" for x in result
+    )
