@@ -52,6 +52,7 @@ def test_opcache_detected_and_enabled_for_cli(monkeypatch):
                 "opcache.max_accelerated_files": "10000",
                 "opcache.validate_timestamps": "1",
                 "opcache.revalidate_freq": "2",
+                "opcache.restrict_api": "",
             },
         ),
     )
@@ -61,6 +62,7 @@ def test_opcache_detected_and_enabled_for_cli(monkeypatch):
     assert result["Zend OPcache"]["available"] is True
     assert result["enabled_for_cli"] is True
     assert result["configuration"]["opcache.memory_consumption"] == "128"
+    assert result["configuration"]["opcache.restrict_api"] == ""
 
 
 def test_opcache_available_but_disabled_for_cli(monkeypatch):
@@ -132,3 +134,26 @@ def test_opcache_configuration_query_failure(monkeypatch):
     assert result["Zend OPcache"]["available"] is True
     assert result["enabled_for_cli"] is None
     assert "configuration_error" in result
+
+
+def test_opcache_restrict_api_is_collected(monkeypatch):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_run_readonly(
+            config={
+                "opcache.enable": "1",
+                "opcache.enable_cli": "1",
+                "opcache.restrict_api": "/var/www/admin",
+            },
+        ),
+    )
+
+    result = inspect_opcache("/usr/bin/php")
+
+    assert (
+        result["configuration"]["opcache.restrict_api"]
+        == "/var/www/admin"
+    )

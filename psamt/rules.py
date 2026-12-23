@@ -258,6 +258,33 @@ def evaluate(php: dict, fpm: dict):
                 status="NEEDS_REVIEW",
             )
 
+        # OPC-005: Review unrestricted OPcache API access.
+        restrict_api = opcache_config.get(
+            "opcache.restrict_api"
+        )
+
+        if (
+            opcache.get("Zend OPcache", {}).get("available")
+            and isinstance(restrict_api, str)
+            and not restrict_api.strip()
+        ):
+            add(
+                "OPC-005",
+                "INFO",
+                "OPcache API path restriction is not configured",
+                (
+                    "opcache.restrict_api is empty "
+                    "(PHP CLI configuration)."
+                ),
+                "Review whether OPcache API functions are used "
+                "by administrative scripts. If appropriate, "
+                "configure opcache.restrict_api to restrict "
+                "access to trusted script paths. Verify the "
+                "effective configuration in PHP-FPM or the "
+                "web SAPI before making changes.",
+                status="NEEDS_REVIEW",
+            )
+
         mysql = php.get("mysql", {})
 
         if (

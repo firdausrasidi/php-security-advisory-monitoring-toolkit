@@ -1019,3 +1019,155 @@ def test_opc_004_does_not_flag_when_opcache_is_unavailable():
     assert not any(
         x["rule_id"] == "OPC-004" for x in result
     )
+
+
+def test_opc_005_detects_empty_restrict_api():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.restrict_api": "",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    finding = next(
+        x for x in result if x["rule_id"] == "OPC-005"
+    )
+
+    assert finding["severity"] == "INFO"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert "opcache.restrict_api is empty" in finding["evidence"]
+
+
+def test_opc_005_detects_whitespace_restrict_api():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.restrict_api": "   ",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert any(
+        x["rule_id"] == "OPC-005" for x in result
+    )
+
+
+def test_opc_005_does_not_flag_configured_restrict_api():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.restrict_api": "/var/www/admin",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-005" for x in result
+    )
+
+
+def test_opc_005_ignores_missing_restrict_api():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {},
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-005" for x in result
+    )
+
+
+def test_opc_005_ignores_invalid_restrict_api_value():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.restrict_api": None,
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-005" for x in result
+    )
+
+
+def test_opc_005_does_not_flag_when_opcache_is_unavailable():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": False},
+            "configuration": {
+                "opcache.restrict_api": "",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-005" for x in result
+    )
