@@ -1,4 +1,7 @@
-from psamt.inspectors.php import inspect_opcache
+from psamt.inspectors.php import (
+    inspect_opcache,
+    inspect_opcache_file_cache,
+)
 
 
 def mock_run_readonly(available=True, config=None):
@@ -157,3 +160,107 @@ def test_opcache_restrict_api_is_collected(monkeypatch):
         result["configuration"]["opcache.restrict_api"]
         == "/var/www/admin"
     )
+
+
+def test_opcache_file_cache_directory_metadata(tmp_path):
+    cache_dir = tmp_path / "opcache"
+    cache_dir.mkdir(mode=0o755)
+
+    result = inspect_opcache_file_cache(str(cache_dir))
+
+    assert result["exists"] is True
+    assert result["is_directory"] is True
+    assert result["world_writable"] is False
+    assert result["error"] is None
+
+
+def test_opcache_file_cache_detects_world_writable_directory(
+    tmp_path,
+):
+    import os
+
+    cache_dir = tmp_path / "opcache"
+    cache_dir.mkdir()
+    os.chmod(cache_dir, 0o777)
+
+    result = inspect_opcache_file_cache(str(cache_dir))
+
+    assert result["exists"] is True
+    assert result["is_directory"] is True
+    assert result["world_writable"] is True
+
+
+def test_opcache_file_cache_detects_nonexistent_directory(
+    tmp_path,
+):
+    cache_dir = tmp_path / "missing"
+
+    result = inspect_opcache_file_cache(str(cache_dir))
+
+    assert result["exists"] is False
+    assert result["is_directory"] is False
+    assert result["world_writable"] is False
+    assert result["error"] is not None
+
+
+def test_opcache_file_cache_detects_non_directory_path(
+    tmp_path,
+):
+    cache_file = tmp_path / "cache-file"
+    cache_file.write_text("test")
+
+    result = inspect_opcache_file_cache(str(cache_file))
+
+    assert result["exists"] is True
+    assert result["is_directory"] is False
+    assert result["world_writable"] is False
+
+
+def test_inspect_opcache_collects_file_cache_directory(
+    monkeypatch,
+    tmp_path,
+):
+    from psamt.inspectors import php
+
+    cache_dir = tmp_path / "opcache"
+    cache_dir.mkdir()
+
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_run_readonly(
+            config={
+                "opcache.enable": "1",
+                "opcache.enable_cli": "1",
+                "opcache.file_cache": str(cache_dir),
+            },
+        ),
+    )
+
+    result = inspect_opcache("/usr/bin/php")
+
+    assert result["file_cache_directory"]["path"] == str(cache_dir)
+    assert result["file_cache_directory"]["exists"] is True
+    assert result["file_cache_directory"]["is_directory"] is True
+
+
+def test_inspect_opcache_empty_file_cache_path(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_run_readonly(
+            config={
+                "opcache.enable": "1",
+                "opcache.enable_cli": "1",
+                "opcache.file_cache": "",
+            },
+        ),
+    )
+
+    result = inspect_opcache("/usr/bin/php")
+
+    assert result["file_cache_directory"] is None

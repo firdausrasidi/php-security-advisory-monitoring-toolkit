@@ -1,7 +1,9 @@
 import json
 import re
 import shutil
+import stat
 import subprocess
+from pathlib import Path
 
 
 OPCACHE_DIRECTIVES = [
@@ -13,6 +15,7 @@ OPCACHE_DIRECTIVES = [
     "opcache.revalidate_freq",
     "opcache.enable_file_override",
     "opcache.restrict_api",
+    "opcache.file_cache",
 ]
 
 
@@ -48,6 +51,52 @@ def is_php_ini_enabled(value):
         "on",
         "yes",
         "true",
+    }
+
+
+def inspect_opcache_file_cache(dirname):
+    """
+    Collect metadata for the configured OPcache file cache directory.
+
+    Filesystem permissions describe the inspected path.
+    They do not prove PHP-FPM access or runtime usage.
+    This function does not modify filesystem state.
+    """
+    path = Path(dirname)
+
+    try:
+        metadata = path.stat()
+    except FileNotFoundError:
+        return {
+            "path": str(path),
+            "exists": False,
+            "is_directory": False,
+            "mode": None,
+            "world_writable": False,
+            "error": "Configured path does not exist.",
+        }
+    except OSError as exc:
+        return {
+            "path": str(path),
+            "exists": None,
+            "is_directory": None,
+            "mode": None,
+            "world_writable": None,
+            "error": str(exc),
+        }
+
+    is_directory = stat.S_ISDIR(metadata.st_mode)
+
+    return {
+        "path": str(path),
+        "exists": True,
+        "is_directory": is_directory,
+        "mode": oct(metadata.st_mode & 0o7777),
+        "world_writable": (
+            is_directory
+            and bool(metadata.st_mode & stat.S_IWOTH)
+        ),
+        "error": None,
     }
 
 
@@ -107,6 +156,15 @@ def inspect_opcache(binary):
         return result
 
     result["configuration"] = configuration
+
+    file_cache = configuration.get("opcache.file_cache")
+
+    result["file_cache_directory"] = None
+
+    if isinstance(file_cache, str) and file_cache.strip():
+        result["file_cache_directory"] = (
+            inspect_opcache_file_cache(file_cache.strip())
+        )
 
     result["enabled_for_cli"] = (
         is_php_ini_enabled(

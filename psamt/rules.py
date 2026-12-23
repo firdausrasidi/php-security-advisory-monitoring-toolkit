@@ -285,6 +285,35 @@ def evaluate(php: dict, fpm: dict):
                 status="NEEDS_REVIEW",
             )
 
+        # OPC-006: Review world-writable OPcache file cache directory.
+        file_cache = opcache.get("file_cache_directory")
+
+        if (
+            opcache.get("Zend OPcache", {}).get("available")
+            and isinstance(file_cache, dict)
+            and file_cache.get("exists") is True
+            and file_cache.get("is_directory") is True
+            and file_cache.get("world_writable") is True
+            and is_world_writable(file_cache.get("mode"))
+        ):
+            add(
+                "OPC-006",
+                "MEDIUM",
+                "OPcache file cache directory is world-writable",
+                (
+                    f'{file_cache.get("path", "Unknown path")}: '
+                    f'mode={file_cache.get("mode")} '
+                    "(PHP CLI configuration)"
+                ),
+                "Review the directory owner and permissions. "
+                "Restrict write access to trusted users and "
+                "ensure untrusted local users cannot modify "
+                "OPcache file cache contents. Verify the "
+                "effective configuration and directory used "
+                "by PHP-FPM or the web SAPI.",
+                status="NEEDS_REVIEW",
+            )
+
         mysql = php.get("mysql", {})
 
         if (

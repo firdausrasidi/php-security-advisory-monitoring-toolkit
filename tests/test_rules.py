@@ -1171,3 +1171,188 @@ def test_opc_005_does_not_flag_when_opcache_is_unavailable():
     assert not any(
         x["rule_id"] == "OPC-005" for x in result
     )
+
+
+def test_opc_006_detects_world_writable_file_cache():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.file_cache": "/var/cache/php/opcache",
+            },
+            "file_cache_directory": {
+                "path": "/var/cache/php/opcache",
+                "exists": True,
+                "is_directory": True,
+                "mode": "0o777",
+                "world_writable": True,
+                "error": None,
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    finding = next(
+        x for x in result if x["rule_id"] == "OPC-006"
+    )
+
+    assert finding["severity"] == "MEDIUM"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert "0o777" in finding["evidence"]
+    assert "/var/cache/php/opcache" in finding["evidence"]
+
+
+def test_opc_006_does_not_flag_secure_file_cache():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {},
+            "file_cache_directory": {
+                "path": "/var/cache/php/opcache",
+                "exists": True,
+                "is_directory": True,
+                "mode": "0o755",
+                "world_writable": False,
+                "error": None,
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-006" for x in result
+    )
+
+
+def test_opc_006_ignores_nonexistent_file_cache_directory():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {},
+            "file_cache_directory": {
+                "path": "/var/cache/php/missing",
+                "exists": False,
+                "is_directory": False,
+                "mode": None,
+                "world_writable": False,
+                "error": "Configured path does not exist.",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-006" for x in result
+    )
+
+
+def test_opc_006_ignores_non_directory_file_cache_path():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {},
+            "file_cache_directory": {
+                "path": "/var/cache/php/cache-file",
+                "exists": True,
+                "is_directory": False,
+                "mode": "0o777",
+                "world_writable": False,
+                "error": None,
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-006" for x in result
+    )
+
+
+def test_opc_006_ignores_missing_file_cache_metadata():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {},
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-006" for x in result
+    )
+
+
+def test_opc_006_does_not_flag_when_opcache_is_unavailable():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": False},
+            "configuration": {},
+            "file_cache_directory": {
+                "path": "/var/cache/php/opcache",
+                "exists": True,
+                "is_directory": True,
+                "mode": "0o777",
+                "world_writable": True,
+                "error": None,
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(
+        x["rule_id"] == "OPC-006" for x in result
+    )
