@@ -74,6 +74,7 @@ def evaluate(php: dict, fpm: dict):
     fpm_005_seen = set()
     fpm_006_seen = set()
     fpm_007_seen = set()
+    fpm_008_seen = set()
 
     def add(
         rule_id,
@@ -418,6 +419,82 @@ def evaluate(php: dict, fpm: dict):
                 "and configuration file references.",
                 status="NEEDS_REVIEW",
             )
+
+        # OPC-008: Review OPcache root validation in chroot pools.
+        #
+        # Only use complete FPM configuration evidence.
+        # PHP CLI configuration is not proof of the effective
+        # PHP-FPM configuration.
+        opcache = php.get("opcache", {})
+        opcache_available = (
+            opcache.get("Zend OPcache", {}).get("available")
+        )
+        opcache_config = opcache.get("configuration", {})
+        validate_root = opcache_config.get(
+            "opcache.validate_root"
+        )
+
+        if (
+            not cfg.get("error")
+            and not cfg.get("include_errors")
+            and php.get("available") is True
+            and opcache_available is True
+            and isinstance(validate_root, str)
+            and validate_root.strip() == "0"
+        ):
+            for setting in cfg.get("settings", []):
+                if setting.get("key") != "chroot":
+                    continue
+
+                pool_name = setting.get("section")
+                chroot_path = setting.get("value")
+
+                # Only evaluate explicitly configured named pools.
+                if (
+                    not isinstance(pool_name, str)
+                    or not pool_name.strip()
+                    or not isinstance(chroot_path, str)
+                    or not chroot_path.strip()
+                ):
+                    continue
+
+                source = setting.get(
+                    "source",
+                    cfg.get("path", "Unknown"),
+                )
+
+                finding_key = (
+                    source,
+                    pool_name.strip(),
+                )
+
+                if finding_key in fpm_008_seen:
+                    continue
+
+                fpm_008_seen.add(finding_key)
+
+                add(
+                    "OPC-008",
+                    "INFO",
+                    "OPcache root validation is disabled "
+                    "while a PHP-FPM pool uses chroot",
+                    (
+                        f"Pool: {pool_name}, "
+                        f"chroot={chroot_path!r}, "
+                        "opcache.validate_root=0 "
+                        "(PHP CLI configuration), "
+                        f"source={source}"
+                    ),
+                    "Review whether the PHP-FPM pool uses "
+                    "a chroot environment. PHP documentation "
+                    "recommends enabling opcache.validate_root "
+                    "in chroot environments to prevent file "
+                    "name collisions and access outside the "
+                    "chroot. Verify the effective OPcache "
+                    "configuration in PHP-FPM or the web SAPI "
+                    "before making changes.",
+                    status="NEEDS_REVIEW",
+                )
 
         # FPM-005: Review world-writable configuration permissions.
         for metadata in cfg.get("file_metadata", []):

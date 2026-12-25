@@ -162,6 +162,29 @@ def test_opcache_restrict_api_is_collected(monkeypatch):
     )
 
 
+def test_opcache_validate_root_is_collected(monkeypatch):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_run_readonly(
+            config={
+                "opcache.enable": "1",
+                "opcache.enable_cli": "1",
+                "opcache.validate_root": "1",
+            },
+        ),
+    )
+
+    result = inspect_opcache("/usr/bin/php")
+
+    assert (
+        result["configuration"]["opcache.validate_root"]
+        == "1"
+    )
+
+
 def test_opcache_file_cache_directory_metadata(tmp_path):
     cache_dir = tmp_path / "opcache"
     cache_dir.mkdir(mode=0o755)

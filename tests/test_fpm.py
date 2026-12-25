@@ -731,3 +731,32 @@ def test_inspect_directory_metadata_preserves_sticky_bit(
     result = fpm.inspect_directory_metadata(directory)
 
     assert result["mode"] == "0o1777"
+
+
+def test_reads_chroot_setting_from_pool(tmp_path):
+    config_file = tmp_path / "php-fpm.conf"
+
+    config_file.write_text(
+        "include = pool.conf\n"
+    )
+
+    pool_file = tmp_path / "pool.conf"
+
+    pool_file.write_text(
+        "[www]\n"
+        "user = www-data\n"
+        "group = www-data\n"
+        "chroot = /srv/www\n"
+    )
+
+    result = fpm.inspect_config_file(str(config_file))
+
+    chroot_settings = [
+        item for item in result["settings"]
+        if item["key"] == "chroot"
+    ]
+
+    assert len(chroot_settings) == 1
+    assert chroot_settings[0]["value"] == "/srv/www"
+    assert chroot_settings[0]["section"] == "www"
+    assert chroot_settings[0]["source"] == str(pool_file.resolve())

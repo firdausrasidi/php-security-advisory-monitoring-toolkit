@@ -1508,3 +1508,334 @@ def test_opc_007_does_not_flag_when_opcache_is_unavailable():
     assert not any(
         x["rule_id"] == "OPC-007" for x in result
     )
+
+
+def test_opc_008_detects_disabled_validate_root_in_chroot_pool():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.validate_root": "0",
+            },
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+    fpm = {
+        "active_services": ["php-fpm"],
+        "config_files": [{
+            "path": "/etc/php-fpm.conf",
+            "error": None,
+            "include_errors": [],
+            "settings": [{
+                "key": "chroot",
+                "value": "/srv/www",
+                "section": "www",
+                "source": "/etc/php-fpm.d/www.conf",
+            }],
+        }],
+    }
+
+    result = evaluate(php, fpm)
+
+    finding = next(
+        x for x in result if x["rule_id"] == "OPC-008"
+    )
+
+    assert finding["severity"] == "INFO"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert "chroot='/srv/www'" in finding["evidence"]
+    assert "opcache.validate_root=0" in finding["evidence"]
+
+
+def test_opc_008_does_not_flag_enabled_validate_root():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.validate_root": "1",
+            },
+        },
+    }
+
+    fpm = {
+        "config_files": [{
+            "path": "/etc/php-fpm.conf",
+            "error": None,
+            "include_errors": [],
+            "settings": [{
+                "key": "chroot",
+                "value": "/srv/www",
+                "section": "www",
+                "source": "/etc/php-fpm.d/www.conf",
+            }],
+        }],
+    }
+
+    result = evaluate(php, fpm)
+
+    assert not any(x["rule_id"] == "OPC-008" for x in result)
+
+
+def test_opc_008_does_not_flag_without_chroot():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.validate_root": "0",
+            },
+        },
+    }
+
+    fpm = {
+        "config_files": [{
+            "path": "/etc/php-fpm.conf",
+            "error": None,
+            "include_errors": [],
+            "settings": [],
+        }],
+    }
+
+    result = evaluate(php, fpm)
+
+    assert not any(x["rule_id"] == "OPC-008" for x in result)
+
+
+def test_opc_008_ignores_global_chroot_setting():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.validate_root": "0",
+            },
+        },
+    }
+
+    fpm = {
+        "config_files": [{
+            "path": "/etc/php-fpm.conf",
+            "error": None,
+            "include_errors": [],
+            "settings": [{
+                "key": "chroot",
+                "value": "/srv/www",
+                "section": None,
+                "source": "/etc/php-fpm.conf",
+            }],
+        }],
+    }
+
+    result = evaluate(php, fpm)
+
+    assert not any(x["rule_id"] == "OPC-008" for x in result)
+
+
+def test_opc_008_ignores_incomplete_fpm_configuration():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.validate_root": "0",
+            },
+        },
+    }
+
+    fpm = {
+        "config_files": [{
+            "path": "/etc/php-fpm.conf",
+            "error": None,
+            "include_errors": [{
+                "path": "/etc/php-fpm.d/missing.conf",
+                "message": "Include file not found",
+            }],
+            "settings": [{
+                "key": "chroot",
+                "value": "/srv/www",
+                "section": "www",
+                "source": "/etc/php-fpm.d/www.conf",
+            }],
+        }],
+    }
+
+    result = evaluate(php, fpm)
+
+    assert not any(x["rule_id"] == "OPC-008" for x in result)
+
+
+def test_opc_008_does_not_flag_when_opcache_is_unavailable():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": False},
+            "configuration": {
+                "opcache.validate_root": "0",
+            },
+        },
+    }
+
+    fpm = {
+        "config_files": [{
+            "path": "/etc/php-fpm.conf",
+            "error": None,
+            "include_errors": [],
+            "settings": [{
+                "key": "chroot",
+                "value": "/srv/www",
+                "section": "www",
+                "source": "/etc/php-fpm.d/www.conf",
+            }],
+        }],
+    }
+
+    result = evaluate(php, fpm)
+
+    assert not any(x["rule_id"] == "OPC-008" for x in result)
+
+
+def test_opc_008_does_not_flag_when_php_cli_is_unavailable():
+    php = {
+        "available": False,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.validate_root": "0",
+            },
+        },
+    }
+
+    fpm = {
+        "config_files": [{
+            "path": "/etc/php-fpm.conf",
+            "error": None,
+            "include_errors": [],
+            "settings": [{
+                "key": "chroot",
+                "value": "/srv/www",
+                "section": "www",
+                "source": "/etc/php-fpm.d/www.conf",
+            }],
+        }],
+    }
+
+    result = evaluate(php, fpm)
+
+    assert not any(x["rule_id"] == "OPC-008" for x in result)
+
+
+def test_opc_008_ignores_fpm_configuration_read_error():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.validate_root": "0",
+            },
+        },
+    }
+
+    fpm = {
+        "config_files": [{
+            "path": "/etc/php-fpm.conf",
+            "error": "Permission denied",
+            "include_errors": [],
+            "settings": [{
+                "key": "chroot",
+                "value": "/srv/www",
+                "section": "www",
+                "source": "/etc/php-fpm.d/www.conf",
+            }],
+        }],
+    }
+
+    result = evaluate(php, fpm)
+
+    assert not any(x["rule_id"] == "OPC-008" for x in result)
+
+
+def test_opc_008_ignores_missing_validate_root():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {},
+        },
+    }
+
+    fpm = {
+        "config_files": [{
+            "path": "/etc/php-fpm.conf",
+            "error": None,
+            "include_errors": [],
+            "settings": [{
+                "key": "chroot",
+                "value": "/srv/www",
+                "section": "www",
+                "source": "/etc/php-fpm.d/www.conf",
+            }],
+        }],
+    }
+
+    result = evaluate(php, fpm)
+
+    assert not any(x["rule_id"] == "OPC-008" for x in result)
+
+
+def test_opc_008_checks_multiple_pools_without_duplicates():
+    php = {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": {
+                "opcache.validate_root": "0",
+            },
+        },
+    }
+
+    source = "/etc/php-fpm.d/pools.conf"
+
+    fpm = {
+        "config_files": [{
+            "path": "/etc/php-fpm.conf",
+            "error": None,
+            "include_errors": [],
+            "settings": [
+                {
+                    "key": "chroot",
+                    "value": "/srv/www1",
+                    "section": "www1",
+                    "source": source,
+                },
+                {
+                    "key": "chroot",
+                    "value": "/srv/www1",
+                    "section": "www1",
+                    "source": source,
+                },
+                {
+                    "key": "chroot",
+                    "value": "/srv/www2",
+                    "section": "www2",
+                    "source": source,
+                },
+            ],
+        }],
+    }
+
+    result = evaluate(php, fpm)
+
+    findings = [
+        x for x in result
+        if x["rule_id"] == "OPC-008"
+    ]
+
+    assert len(findings) == 2
+    assert any("www1" in x["evidence"] for x in findings)
+    assert any("www2" in x["evidence"] for x in findings)

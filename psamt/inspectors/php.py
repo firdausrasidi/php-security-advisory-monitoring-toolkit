@@ -13,6 +13,7 @@ OPCACHE_DIRECTIVES = [
     "opcache.max_accelerated_files",
     "opcache.validate_timestamps",
     "opcache.validate_permission",
+    "opcache.validate_root",
     "opcache.revalidate_freq",
     "opcache.enable_file_override",
     "opcache.restrict_api",

@@ -27,6 +27,7 @@ FPM_KEYS = {
     "listen.allowed_clients",
     "user",
     "group",
+    "chroot",
     "pm",
     "pm.max_children",
     "pm.start_servers",
