@@ -5,6 +5,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+from psamt.inspectors.fpm import inspect_directory_metadata
+
 
 OPCACHE_DIRECTIVES = [
     "opcache.enable",
@@ -18,6 +20,7 @@ OPCACHE_DIRECTIVES = [
     "opcache.enable_file_override",
     "opcache.restrict_api",
     "opcache.file_cache",
+    "opcache.preload",
 ]
 
 
@@ -102,6 +105,139 @@ def inspect_opcache_file_cache(dirname):
     }
 
 
+def inspect_opcache_preload(filename):
+    """
+    Collect metadata for the configured OPcache preload script.
+
+    For symbolic links, the original configured path is preserved
+    and metadata is collected from the resolved target and its
+    parent directories. Metadata for the directory containing the
+    symbolic link is recorded separately.
+
+    This function does not modify filesystem permissions,
+    ownership or state.
+    """
+    path = Path(filename)
+
+    try:
+        is_symlink = path.is_symlink()
+    except OSError:
+        is_symlink = False
+
+    symlink_parent_directories = (
+        [
+            inspect_directory_metadata(parent)
+            for parent in path.parents
+        ]
+        if is_symlink
+        else []
+    )
+
+    if is_symlink:
+        try:
+            target_path = path.resolve(strict=True)
+        except FileNotFoundError:
+            try:
+                resolved_target = str(path.resolve(strict=False))
+            except (OSError, RuntimeError):
+                resolved_target = None
+
+            return {
+                "path": str(path),
+                "is_symlink": True,
+                "resolved_path": resolved_target,
+                "exists": False,
+                "is_file": False,
+                "mode": None,
+                "owner_uid": None,
+                "group_gid": None,
+                "parent_directories": [],
+                "symlink_parent_directories": (
+                    symlink_parent_directories
+                ),
+                "error": (
+                    "Configured preload symbolic link target "
+                    "does not exist."
+                ),
+            }
+        except (OSError, RuntimeError) as exc:
+            return {
+                "path": str(path),
+                "is_symlink": True,
+                "resolved_path": None,
+                "exists": None,
+                "is_file": None,
+                "mode": None,
+                "owner_uid": None,
+                "group_gid": None,
+                "parent_directories": [],
+                "symlink_parent_directories": (
+                    symlink_parent_directories
+                ),
+                "error": str(exc),
+            }
+    else:
+        target_path = path
+
+    parent_directories = [
+        inspect_directory_metadata(parent)
+        for parent in target_path.parents
+    ]
+
+    resolved_path = (
+        str(target_path) if is_symlink else str(path)
+    )
+
+    try:
+        metadata = target_path.stat()
+    except FileNotFoundError:
+        return {
+            "path": str(path),
+            "is_symlink": is_symlink,
+            "resolved_path": resolved_path,
+            "exists": False,
+            "is_file": False,
+            "mode": None,
+            "owner_uid": None,
+            "group_gid": None,
+            "parent_directories": parent_directories,
+            "symlink_parent_directories": (
+                symlink_parent_directories
+            ),
+            "error": "Configured preload script does not exist.",
+        }
+    except OSError as exc:
+        return {
+            "path": str(path),
+            "is_symlink": is_symlink,
+            "resolved_path": resolved_path,
+            "exists": None,
+            "is_file": None,
+            "mode": None,
+            "owner_uid": None,
+            "group_gid": None,
+            "parent_directories": parent_directories,
+            "symlink_parent_directories": (
+                symlink_parent_directories
+            ),
+            "error": str(exc),
+        }
+
+    return {
+        "path": str(path),
+        "is_symlink": is_symlink,
+        "resolved_path": resolved_path,
+        "exists": True,
+        "is_file": stat.S_ISREG(metadata.st_mode),
+        "mode": oct(metadata.st_mode & 0o7777),
+        "owner_uid": metadata.st_uid,
+        "group_gid": metadata.st_gid,
+        "parent_directories": parent_directories,
+        "symlink_parent_directories": symlink_parent_directories,
+        "error": None,
+    }
+
+
 def inspect_opcache(binary):
     extension = run_readonly(
         [binary, "--ri", "Zend OPcache"]
@@ -118,6 +254,7 @@ def inspect_opcache(binary):
         },
         "configuration": {},
         "enabled_for_cli": None,
+        "preload_script": None,
     }
 
     if extension["returncode"] != 0:
@@ -166,6 +303,13 @@ def inspect_opcache(binary):
     if isinstance(file_cache, str) and file_cache.strip():
         result["file_cache_directory"] = (
             inspect_opcache_file_cache(file_cache.strip())
+        )
+
+    preload = configuration.get("opcache.preload")
+
+    if isinstance(preload, str) and preload.strip():
+        result["preload_script"] = (
+            inspect_opcache_preload(preload.strip())
         )
 
     result["enabled_for_cli"] = (

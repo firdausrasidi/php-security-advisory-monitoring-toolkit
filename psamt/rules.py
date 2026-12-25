@@ -1,3 +1,6 @@
+from pathlib import Path
+
+
 def is_world_writable(mode):
     """
     Check whether filesystem permission mode allows
@@ -23,6 +26,51 @@ def is_world_writable(mode):
         return False
 
     return bool(permission_bits & 0o002)
+
+
+def _has_sticky_bit(mode):
+    if not isinstance(mode, str):
+        return False
+
+    normalized_mode = mode.strip().lower()
+
+    if normalized_mode.startswith("0o"):
+        normalized_mode = normalized_mode[2:]
+
+    try:
+        permission_bits = int(normalized_mode, 8)
+    except ValueError:
+        return False
+
+    return bool(permission_bits & 0o1000)
+
+
+def _normalized_path_key(path):
+    if not isinstance(path, str):
+        return str(path)
+
+    try:
+        return str(Path(path).resolve(strict=False))
+    except (OSError, RuntimeError):
+        return path.rstrip("/") or path
+
+
+def _parent_inspection_error(parent):
+    if not isinstance(parent, dict):
+        return "Directory metadata unavailable"
+
+    error = parent.get("error")
+
+    if error:
+        return str(error)
+
+    if parent.get("is_directory") is not True:
+        return "Directory permissions could not be verified"
+
+    if parent.get("mode") is None:
+        return "Directory permissions could not be verified"
+
+    return None
 
 
 def is_root_user(value):
@@ -341,6 +389,188 @@ def evaluate(php: dict, fpm: dict):
                 "before making changes.",
                 status="NEEDS_REVIEW",
             )
+
+        # OPC-009: Review OPcache preload script permissions.
+        preload_script = opcache.get("preload_script")
+
+        if (
+            opcache.get("Zend OPcache", {}).get("available")
+            and isinstance(preload_script, dict)
+        ):
+            preload_path = preload_script.get(
+                "path",
+                opcache_config.get(
+                    "opcache.preload",
+                    "Unknown path",
+                ),
+            )
+            preload_mode = preload_script.get("mode")
+            preload_error = preload_script.get("error")
+
+            preload_recommendation = (
+                "Review the preload script and its parent directory "
+                "ownership and permissions. Preload scripts execute "
+                "during PHP server startup and should be writable "
+                "only by trusted administrators. The collected "
+                "configuration represents PHP CLI evidence, not "
+                "verified PHP-FPM or web SAPI runtime configuration."
+            )
+
+            if (
+                preload_script.get("exists") is not True
+                or preload_error
+            ):
+                add(
+                    "OPC-009",
+                    "INFO",
+                    "OPcache preload script permissions require review",
+                    (
+                        f"{preload_path}: mode={preload_mode}, "
+                        f"error={preload_error!r} "
+                        "(PHP CLI configuration)"
+                    ),
+                    preload_recommendation,
+                    status="NEEDS_REVIEW",
+                )
+            elif preload_script.get("is_file") is not True:
+                add(
+                    "OPC-009",
+                    "INFO",
+                    "OPcache preload script permissions require review",
+                    (
+                        f"{preload_path}: mode={preload_mode}, "
+                        "path is not a regular file "
+                        "(PHP CLI configuration)"
+                    ),
+                    preload_recommendation,
+                    status="NEEDS_REVIEW",
+                )
+            elif is_world_writable(preload_mode):
+                resolved_path = preload_script.get("resolved_path")
+
+                if (
+                    preload_script.get("is_symlink") is True
+                    and isinstance(resolved_path, str)
+                    and resolved_path != preload_path
+                ):
+                    preload_evidence = (
+                        f"{preload_path} -> {resolved_path}: "
+                        f"mode={preload_mode} "
+                        "(PHP CLI configuration)"
+                    )
+                else:
+                    preload_evidence = (
+                        f"{preload_path}: mode={preload_mode} "
+                        "(PHP CLI configuration)"
+                    )
+
+                add(
+                    "OPC-009",
+                    "MEDIUM",
+                    "OPcache preload script permissions require review",
+                    preload_evidence,
+                    preload_recommendation,
+                    status="NEEDS_REVIEW",
+                )
+
+            parent_candidates = []
+
+            parent_directories = preload_script.get(
+                "parent_directories", []
+            )
+
+            if parent_directories:
+                parent_candidates.append(
+                    ("target", parent_directories[0])
+                )
+
+            if preload_script.get("is_symlink") is True:
+                symlink_parent_directories = preload_script.get(
+                    "symlink_parent_directories", []
+                )
+
+                if symlink_parent_directories:
+                    parent_candidates.append(
+                        (
+                            "symlink",
+                            symlink_parent_directories[0],
+                        )
+                    )
+
+            grouped_parents = {}
+
+            for role, parent in parent_candidates:
+                parent_path = (
+                    parent.get("path", "Unknown path")
+                    if isinstance(parent, dict)
+                    else "Unknown path"
+                )
+                path_key = _normalized_path_key(parent_path)
+                existing = grouped_parents.get(path_key)
+
+                if existing is None:
+                    grouped_parents[path_key] = (role, parent)
+                    continue
+
+                existing_parent = existing[1]
+
+                if (
+                    _parent_inspection_error(existing_parent) is None
+                    and _parent_inspection_error(parent) is not None
+                ):
+                    grouped_parents[path_key] = (role, parent)
+
+            for role, parent in grouped_parents.values():
+                parent_path = (
+                    parent.get("path", "Unknown path")
+                    if isinstance(parent, dict)
+                    else "Unknown path"
+                )
+                parent_mode = (
+                    parent.get("mode")
+                    if isinstance(parent, dict)
+                    else None
+                )
+                parent_error_message = _parent_inspection_error(parent)
+
+                if parent_error_message is not None:
+                    add(
+                        "OPC-009",
+                        "INFO",
+                        "OPcache preload script permissions require review",
+                        (
+                            f"{parent_path}: "
+                            f"error={parent_error_message!r}, "
+                            f"preload={preload_path} "
+                            "(PHP CLI configuration)"
+                        ),
+                        preload_recommendation,
+                        status="NEEDS_REVIEW",
+                    )
+                elif (
+                    is_world_writable(parent_mode)
+                    and not _has_sticky_bit(parent_mode)
+                ):
+                    role_label = (
+                        "symlink directory"
+                        if role == "symlink"
+                        else "parent directory"
+                    )
+
+                    add(
+                        "OPC-009",
+                        "MEDIUM",
+                        "OPcache preload script permissions require review",
+                        (
+                            f"{parent_path}: "
+                            f"mode={parent_mode}, "
+                            f"{role_label}, "
+                            f"preload={preload_path} "
+                            "(PHP CLI configuration)"
+                        ),
+                        preload_recommendation,
+                        status="NEEDS_REVIEW",
+                    )
 
         mysql = php.get("mysql", {})
 

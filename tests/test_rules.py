@@ -1839,3 +1839,560 @@ def test_opc_008_checks_multiple_pools_without_duplicates():
     assert len(findings) == 2
     assert any("www1" in x["evidence"] for x in findings)
     assert any("www2" in x["evidence"] for x in findings)
+
+
+def _opcache_php(preload_metadata, available=True):
+    return {
+        "available": True,
+        "opcache": {
+            "Zend OPcache": {"available": available},
+            "configuration": {
+                "opcache.preload": preload_metadata.get("path", ""),
+            },
+            "preload_script": preload_metadata,
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+
+def test_opc_009_detects_world_writable_preload_script():
+    php = _opcache_php({
+        "path": "/srv/app/preload.php",
+        "exists": True,
+        "is_file": True,
+        "mode": "0o666",
+        "owner_uid": 0,
+        "group_gid": 0,
+        "parent_directories": [{
+            "path": "/srv/app",
+            "is_directory": True,
+            "mode": "0o755",
+            "error": None,
+        }],
+        "error": None,
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    findings = [x for x in result if x["rule_id"] == "OPC-009"]
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding["severity"] == "MEDIUM"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert finding["title"] == (
+        "OPcache preload script permissions require review"
+    )
+    assert "/srv/app/preload.php" in finding["evidence"]
+    assert "0o666" in finding["evidence"]
+    assert "PHP CLI" in finding["recommendation"]
+    assert "trusted administrators" in finding["recommendation"]
+    assert "PHP-FPM" in finding["recommendation"]
+
+
+def test_opc_009_detects_world_writable_parent_without_sticky_bit():
+    php = _opcache_php({
+        "path": "/srv/app/preload.php",
+        "exists": True,
+        "is_file": True,
+        "mode": "0o644",
+        "owner_uid": 0,
+        "group_gid": 0,
+        "parent_directories": [{
+            "path": "/srv/app",
+            "is_directory": True,
+            "mode": "0o777",
+            "error": None,
+        }],
+        "error": None,
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    findings = [x for x in result if x["rule_id"] == "OPC-009"]
+    assert len(findings) == 1
+    assert findings[0]["severity"] == "MEDIUM"
+    assert "/srv/app" in findings[0]["evidence"]
+    assert "0o777" in findings[0]["evidence"]
+
+
+def test_opc_009_ignores_world_writable_parent_with_sticky_bit():
+    php = _opcache_php({
+        "path": "/srv/app/preload.php",
+        "exists": True,
+        "is_file": True,
+        "mode": "0o644",
+        "owner_uid": 0,
+        "group_gid": 0,
+        "parent_directories": [{
+            "path": "/srv/app",
+            "is_directory": True,
+            "mode": "0o1777",
+            "error": None,
+        }],
+        "error": None,
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(x["rule_id"] == "OPC-009" for x in result)
+
+
+def test_opc_009_does_not_flag_secure_preload_permissions():
+    php = _opcache_php({
+        "path": "/srv/app/preload.php",
+        "exists": True,
+        "is_file": True,
+        "mode": "0o640",
+        "owner_uid": 0,
+        "group_gid": 1000,
+        "parent_directories": [{
+            "path": "/srv/app",
+            "is_directory": True,
+            "mode": "0o750",
+            "error": None,
+        }],
+        "error": None,
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(x["rule_id"] == "OPC-009" for x in result)
+
+
+def test_opc_009_ignores_empty_or_missing_preload_configuration():
+    for configuration in ({}, {"opcache.preload": ""}):
+        result = evaluate(
+            {
+                "available": True,
+                "opcache": {
+                    "Zend OPcache": {"available": True},
+                    "configuration": configuration,
+                    "preload_script": None,
+                },
+            },
+            {"active_services": ["php-fpm"], "config_files": []},
+        )
+
+        assert not any(x["rule_id"] == "OPC-009" for x in result)
+
+
+def test_opc_009_reports_missing_preload_script():
+    php = _opcache_php({
+        "path": "/srv/app/missing.php",
+        "exists": False,
+        "is_file": False,
+        "mode": None,
+        "owner_uid": None,
+        "group_gid": None,
+        "parent_directories": [{
+            "path": "/srv/app",
+            "is_directory": True,
+            "mode": "0o755",
+            "error": None,
+        }],
+        "error": "Configured preload script does not exist.",
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    finding = next(x for x in result if x["rule_id"] == "OPC-009")
+    assert finding["severity"] == "INFO"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert "/srv/app/missing.php" in finding["evidence"]
+
+
+def test_opc_009_reports_non_regular_preload_path():
+    php = _opcache_php({
+        "path": "/srv/app/preload-dir",
+        "exists": True,
+        "is_file": False,
+        "mode": "0o755",
+        "owner_uid": 0,
+        "group_gid": 0,
+        "parent_directories": [],
+        "error": None,
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    finding = next(x for x in result if x["rule_id"] == "OPC-009")
+    assert finding["severity"] == "INFO"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert "/srv/app/preload-dir" in finding["evidence"]
+    assert "not a regular file" in finding["evidence"]
+
+
+def test_opc_009_reports_preload_inspection_error():
+    php = _opcache_php({
+        "path": "/srv/app/preload.php",
+        "exists": None,
+        "is_file": None,
+        "mode": None,
+        "owner_uid": None,
+        "group_gid": None,
+        "parent_directories": [],
+        "error": "Permission denied",
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    finding = next(x for x in result if x["rule_id"] == "OPC-009")
+    assert finding["severity"] == "INFO"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert "/srv/app/preload.php" in finding["evidence"]
+    assert "Permission denied" in finding["evidence"]
+
+
+def test_opc_009_does_not_flag_when_opcache_is_unavailable():
+    php = _opcache_php(
+        {
+            "path": "/srv/app/preload.php",
+            "exists": True,
+            "is_file": True,
+            "mode": "0o666",
+            "owner_uid": 0,
+            "group_gid": 0,
+            "parent_directories": [],
+            "error": None,
+        },
+        available=False,
+    )
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(x["rule_id"] == "OPC-009" for x in result)
+
+
+def test_opc_009_reports_parent_directory_inspection_error():
+    php = _opcache_php({
+        "path": "/srv/app/preload.php",
+        "is_symlink": False,
+        "resolved_path": "/srv/app/preload.php",
+        "exists": True,
+        "is_file": True,
+        "mode": "0o644",
+        "owner_uid": 0,
+        "group_gid": 0,
+        "parent_directories": [{
+            "path": "/srv/app",
+            "is_directory": False,
+            "mode": None,
+            "error": "Permission denied",
+        }],
+        "symlink_parent_directories": [],
+        "error": None,
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    findings = [x for x in result if x["rule_id"] == "OPC-009"]
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding["severity"] == "INFO"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert "/srv/app" in finding["evidence"]
+    assert "Permission denied" in finding["evidence"]
+
+
+def test_opc_009_detects_world_writable_symlink_directory():
+    php = _opcache_php({
+        "path": "/srv/links/preload.php",
+        "is_symlink": True,
+        "resolved_path": "/srv/real/preload.php",
+        "exists": True,
+        "is_file": True,
+        "mode": "0o644",
+        "owner_uid": 0,
+        "group_gid": 0,
+        "parent_directories": [{
+            "path": "/srv/real",
+            "is_directory": True,
+            "mode": "0o755",
+            "error": None,
+        }],
+        "symlink_parent_directories": [{
+            "path": "/srv/links",
+            "is_directory": True,
+            "mode": "0o777",
+            "error": None,
+        }],
+        "error": None,
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    findings = [x for x in result if x["rule_id"] == "OPC-009"]
+    assert len(findings) == 1
+    assert findings[0]["severity"] == "MEDIUM"
+    assert "/srv/links" in findings[0]["evidence"]
+    assert "symlink directory" in findings[0]["evidence"]
+
+
+def test_opc_009_evaluates_symlink_and_target_parents_separately():
+    php = _opcache_php({
+        "path": "/srv/links/preload.php",
+        "is_symlink": True,
+        "resolved_path": "/srv/real/preload.php",
+        "exists": True,
+        "is_file": True,
+        "mode": "0o644",
+        "owner_uid": 0,
+        "group_gid": 0,
+        "parent_directories": [{
+            "path": "/srv/real",
+            "is_directory": True,
+            "mode": "0o777",
+            "error": None,
+        }],
+        "symlink_parent_directories": [{
+            "path": "/srv/links",
+            "is_directory": True,
+            "mode": "0o777",
+            "error": None,
+        }],
+        "error": None,
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    findings = [x for x in result if x["rule_id"] == "OPC-009"]
+    assert len(findings) == 2
+    assert any("/srv/real" in x["evidence"] for x in findings)
+    assert any("/srv/links" in x["evidence"] for x in findings)
+
+
+def test_opc_009_file_finding_does_not_prevent_parent_error_finding():
+    php = _opcache_php({
+        "path": "/srv/app/preload.php",
+        "is_symlink": False,
+        "resolved_path": "/srv/app/preload.php",
+        "exists": True,
+        "is_file": True,
+        "mode": "0o666",
+        "owner_uid": 0,
+        "group_gid": 0,
+        "parent_directories": [{
+            "path": "/srv/app",
+            "is_directory": False,
+            "mode": None,
+            "error": "Permission denied",
+        }],
+        "symlink_parent_directories": [],
+        "error": None,
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    findings = [x for x in result if x["rule_id"] == "OPC-009"]
+    assert len(findings) == 2
+    assert any(
+        x["severity"] == "MEDIUM"
+        and "/srv/app/preload.php" in x["evidence"]
+        for x in findings
+    )
+    assert any(
+        x["severity"] == "INFO"
+        and "/srv/app" in x["evidence"]
+        and "Permission denied" in x["evidence"]
+        for x in findings
+    )
+
+
+def test_opc_009_file_finding_does_not_prevent_symlink_directory_finding():
+    php = _opcache_php({
+        "path": "/srv/links/preload.php",
+        "is_symlink": True,
+        "resolved_path": "/srv/real/preload.php",
+        "exists": True,
+        "is_file": True,
+        "mode": "0o666",
+        "owner_uid": 0,
+        "group_gid": 0,
+        "parent_directories": [{
+            "path": "/srv/real",
+            "is_directory": True,
+            "mode": "0o755",
+            "error": None,
+        }],
+        "symlink_parent_directories": [{
+            "path": "/srv/links",
+            "is_directory": True,
+            "mode": "0o777",
+            "error": None,
+        }],
+        "error": None,
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    findings = [x for x in result if x["rule_id"] == "OPC-009"]
+    assert len(findings) == 2
+    assert all(x["severity"] == "MEDIUM" for x in findings)
+    assert any(
+        "/srv/links" in x["evidence"]
+        and "symlink directory" in x["evidence"]
+        for x in findings
+    )
+    assert any(
+        "/srv/links/preload.php" in x["evidence"]
+        for x in findings
+    )
+
+
+def test_opc_009_broken_symlink_still_assesses_symlink_directory():
+    php = _opcache_php({
+        "path": "/srv/links/preload.php",
+        "is_symlink": True,
+        "resolved_path": "/srv/missing/preload.php",
+        "exists": False,
+        "is_file": False,
+        "mode": None,
+        "owner_uid": None,
+        "group_gid": None,
+        "parent_directories": [],
+        "symlink_parent_directories": [{
+            "path": "/srv/links",
+            "is_directory": True,
+            "mode": "0o777",
+            "error": None,
+        }],
+        "error": (
+            "Configured preload symbolic link target "
+            "does not exist."
+        ),
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    findings = [x for x in result if x["rule_id"] == "OPC-009"]
+    assert len(findings) == 2
+    assert any(
+        x["severity"] == "INFO"
+        and "/srv/links/preload.php" in x["evidence"]
+        for x in findings
+    )
+    assert any(
+        x["severity"] == "MEDIUM"
+        and "/srv/links" in x["evidence"]
+        and "symlink directory" in x["evidence"]
+        for x in findings
+    )
+
+
+def test_opc_009_broken_symlink_reports_uninspectable_directory():
+    php = _opcache_php({
+        "path": "/srv/links/preload.php",
+        "is_symlink": True,
+        "resolved_path": "/srv/missing/preload.php",
+        "exists": False,
+        "is_file": False,
+        "mode": None,
+        "owner_uid": None,
+        "group_gid": None,
+        "parent_directories": [],
+        "symlink_parent_directories": [{
+            "path": "/srv/links",
+            "is_directory": False,
+            "mode": None,
+            "error": "Permission denied",
+        }],
+        "error": (
+            "Configured preload symbolic link target "
+            "does not exist."
+        ),
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    findings = [x for x in result if x["rule_id"] == "OPC-009"]
+    assert len(findings) == 2
+    assert all(x["severity"] == "INFO" for x in findings)
+    assert any(
+        "/srv/links" in x["evidence"]
+        and "Permission denied" in x["evidence"]
+        for x in findings
+    )
+
+
+def test_opc_009_deduplicates_equivalent_paths_without_hiding_error():
+    php = _opcache_php({
+        "path": "/srv/links/preload.php",
+        "is_symlink": True,
+        "resolved_path": "/srv/app/preload.php",
+        "exists": True,
+        "is_file": True,
+        "mode": "0o644",
+        "owner_uid": 0,
+        "group_gid": 0,
+        "parent_directories": [{
+            "path": "/srv/app/",
+            "is_directory": True,
+            "mode": "0o755",
+            "error": None,
+        }],
+        "symlink_parent_directories": [{
+            "path": "/srv/app",
+            "is_directory": False,
+            "mode": None,
+            "error": "Permission denied",
+        }],
+        "error": None,
+    })
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    findings = [x for x in result if x["rule_id"] == "OPC-009"]
+    assert len(findings) == 1
+    assert findings[0]["severity"] == "INFO"
+    assert "Permission denied" in findings[0]["evidence"]
