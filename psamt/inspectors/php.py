@@ -47,6 +47,87 @@ def run_readonly(args, timeout=8):
         }
 
 
+def _pdo_indeterminate(error):
+    message = str(error or "PDO inspection could not be completed").strip()
+    if not message:
+        message = "PDO inspection could not be completed"
+
+    return {
+        "available": None,
+        "drivers": [],
+        "indeterminate": True,
+        "error": message[:200],
+    }
+
+
+def inspect_pdo(binary):
+    php_code = (
+        "try {"
+        " $pdoAvailable = extension_loaded('pdo')"
+        " && class_exists('PDO', false);"
+        " $drivers = $pdoAvailable"
+        " ? PDO::getAvailableDrivers() : [];"
+        " echo json_encode(["
+        "  'pdo_available' => (bool) $pdoAvailable,"
+        "  'drivers' => array_values($drivers),"
+        " ]);"
+        "} catch (Throwable $e) {"
+        " fwrite(STDERR, $e->getMessage());"
+        " exit(1);"
+        "}"
+    )
+
+    result = run_readonly([binary, "-r", php_code])
+
+    if result["returncode"] is None:
+        return _pdo_indeterminate(
+            result["stderr"]
+            or "PDO inspection timed out or could not execute"
+        )
+
+    if result["returncode"] != 0:
+        return _pdo_indeterminate(
+            result["stderr"] or "PDO inspection command failed"
+        )
+
+    try:
+        payload = json.loads(result["stdout"])
+    except (json.JSONDecodeError, TypeError):
+        return _pdo_indeterminate(
+            "PDO inspection returned invalid JSON"
+        )
+
+    if not isinstance(payload, dict):
+        return _pdo_indeterminate(
+            "PDO inspection returned unexpected JSON"
+        )
+
+    pdo_available = payload.get("pdo_available")
+    drivers = payload.get("drivers")
+
+    if not isinstance(pdo_available, bool):
+        return _pdo_indeterminate(
+            "PDO inspection returned invalid availability"
+        )
+
+    if not isinstance(drivers, list) or not all(
+        isinstance(driver, str) for driver in drivers
+    ):
+        return _pdo_indeterminate(
+            "PDO inspection returned invalid driver list"
+        )
+
+    if not pdo_available and drivers:
+        return _pdo_indeterminate(
+            "PDO inspection returned inconsistent driver state"
+        )
+
+    return {
+        "available": pdo_available,
+        "drivers": drivers,
+    }
+
+
 def is_php_ini_enabled(value):
     """Interpret common enabled values returned by ini_get()."""
     if not isinstance(value, str):
@@ -340,6 +421,7 @@ def inspect_php():
         "directives": {},
         "mysql": {},
         "postgresql": {},
+        "pdo": {},
         "opcache": {},
         "errors": [],
     }
@@ -458,6 +540,8 @@ def inspect_php():
             entry["indeterminate"] = True
 
         result["postgresql"][ext] = entry
+
+    result["pdo"] = inspect_pdo(binary)
 
     result["opcache"] = inspect_opcache(binary)
 

@@ -1,3 +1,5 @@
+import json
+
 from psamt.inspectors.php import (
     inspect_opcache,
     inspect_opcache_file_cache,
@@ -566,11 +568,31 @@ def test_opcache_preload_user_is_collected(monkeypatch):
     )
 
 
-def mock_inspect_php_run_readonly(driver_responses=None):
+def mock_inspect_php_run_readonly(
+    driver_responses=None,
+    pdo_response=None,
+):
     driver_responses = driver_responses or {}
+    default_pdo_response = {
+        "returncode": 0,
+        "stdout": json.dumps({
+            "pdo_available": True,
+            "drivers": [],
+        }),
+        "stderr": "",
+    }
 
     def fake_run_readonly(args, timeout=8):
         if "-r" in args:
+            code = args[args.index("-r") + 1]
+
+            if "PDO::getAvailableDrivers()" in code:
+                return dict(
+                    pdo_response
+                    if pdo_response is not None
+                    else default_pdo_response
+                )
+
             return {
                 "returncode": 0,
                 "stdout": "",
@@ -1341,4 +1363,373 @@ def test_inspect_php_marks_postgresql_indeterminate_on_inconsistent_inventory(
     assert result["postgresql"]["pdo_pgsql"] == {
         "available": False,
         "summary": None,
+    }
+
+
+def _inspect_php_with_pdo(monkeypatch, pdo_response):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly(
+            pdo_response=pdo_response,
+        ),
+    )
+
+    return php.inspect_php()
+
+
+def _pdo_json_response(payload, returncode=0, stderr=""):
+    return {
+        "returncode": returncode,
+        "stdout": json.dumps(payload),
+        "stderr": stderr,
+    }
+
+
+def test_inspect_php_without_php_cli_has_empty_pdo_inventory(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: None,
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("run_readonly must not be called")
+        ),
+    )
+
+    result = php.inspect_php()
+
+    assert result["pdo"] == {}
+
+
+def test_inspect_php_reports_pdo_available_with_mysql_and_pgsql(
+    monkeypatch,
+):
+    result = _inspect_php_with_pdo(
+        monkeypatch,
+        _pdo_json_response({
+            "pdo_available": True,
+            "drivers": ["mysql", "pgsql"],
+        }),
+    )
+
+    assert result["pdo"] == {
+        "available": True,
+        "drivers": ["mysql", "pgsql"],
+    }
+
+
+def test_inspect_php_reports_pdo_available_with_other_drivers(
+    monkeypatch,
+):
+    result = _inspect_php_with_pdo(
+        monkeypatch,
+        _pdo_json_response({
+            "pdo_available": True,
+            "drivers": ["sqlite", "mysql", "pgsql"],
+        }),
+    )
+
+    assert result["pdo"] == {
+        "available": True,
+        "drivers": ["sqlite", "mysql", "pgsql"],
+    }
+
+
+def test_inspect_php_reports_pdo_available_with_empty_drivers(
+    monkeypatch,
+):
+    result = _inspect_php_with_pdo(
+        monkeypatch,
+        _pdo_json_response({
+            "pdo_available": True,
+            "drivers": [],
+        }),
+    )
+
+    assert result["pdo"] == {
+        "available": True,
+        "drivers": [],
+    }
+
+
+def test_inspect_php_reports_pdo_confirmed_unavailable(monkeypatch):
+    result = _inspect_php_with_pdo(
+        monkeypatch,
+        _pdo_json_response({
+            "pdo_available": False,
+            "drivers": [],
+        }),
+    )
+
+    assert result["pdo"] == {
+        "available": False,
+        "drivers": [],
+    }
+
+
+def test_inspect_php_marks_pdo_indeterminate_on_nonzero_exit(
+    monkeypatch,
+):
+    result = _inspect_php_with_pdo(
+        monkeypatch,
+        _pdo_json_response(
+            {
+                "pdo_available": True,
+                "drivers": ["mysql"],
+            },
+            returncode=1,
+            stderr="x" * 1000,
+        ),
+    )
+
+    pdo = result["pdo"]
+    assert pdo["available"] is None
+    assert pdo["drivers"] == []
+    assert pdo["indeterminate"] is True
+    assert pdo["error"] == "x" * 200
+
+
+def test_inspect_php_marks_pdo_indeterminate_on_timeout(monkeypatch):
+    result = _inspect_php_with_pdo(
+        monkeypatch,
+        {
+            "returncode": None,
+            "stdout": "",
+            "stderr": "timed out",
+        },
+    )
+
+    assert result["pdo"] == {
+        "available": None,
+        "drivers": [],
+        "indeterminate": True,
+        "error": "timed out",
+    }
+
+
+def test_inspect_php_marks_pdo_indeterminate_on_oserror(monkeypatch):
+    result = _inspect_php_with_pdo(
+        monkeypatch,
+        {
+            "returncode": None,
+            "stdout": "",
+            "stderr": "No such file or directory",
+        },
+    )
+
+    assert result["pdo"] == {
+        "available": None,
+        "drivers": [],
+        "indeterminate": True,
+        "error": "No such file or directory",
+    }
+
+
+def test_inspect_php_marks_pdo_indeterminate_on_empty_stdout(
+    monkeypatch,
+):
+    result = _inspect_php_with_pdo(
+        monkeypatch,
+        {
+            "returncode": 0,
+            "stdout": "",
+            "stderr": "",
+        },
+    )
+
+    assert result["pdo"]["available"] is None
+    assert result["pdo"]["indeterminate"] is True
+    assert result["pdo"]["error"]
+
+
+def test_inspect_php_marks_pdo_indeterminate_on_invalid_json(
+    monkeypatch,
+):
+    result = _inspect_php_with_pdo(
+        monkeypatch,
+        {
+            "returncode": 0,
+            "stdout": "{invalid json",
+            "stderr": "",
+        },
+    )
+
+    assert result["pdo"]["available"] is None
+    assert result["pdo"]["indeterminate"] is True
+    assert result["pdo"]["error"]
+
+
+def test_inspect_php_marks_pdo_indeterminate_on_non_object_json(
+    monkeypatch,
+):
+    for payload in ([], "mysql", 42, True, None):
+        result = _inspect_php_with_pdo(
+            monkeypatch,
+            _pdo_json_response(payload),
+        )
+
+        assert result["pdo"]["available"] is None
+        assert result["pdo"]["indeterminate"] is True
+        assert result["pdo"]["error"]
+
+
+def test_inspect_php_marks_pdo_indeterminate_on_missing_fields(
+    monkeypatch,
+):
+    for payload in (
+        {},
+        {"pdo_available": True},
+        {"drivers": []},
+    ):
+        result = _inspect_php_with_pdo(
+            monkeypatch,
+            _pdo_json_response(payload),
+        )
+
+        assert result["pdo"]["available"] is None
+        assert result["pdo"]["indeterminate"] is True
+        assert result["pdo"]["error"]
+
+
+def test_inspect_php_marks_pdo_indeterminate_on_wrong_field_types(
+    monkeypatch,
+):
+    for payload in (
+        {"pdo_available": "true", "drivers": []},
+        {"pdo_available": 1, "drivers": []},
+        {"pdo_available": True, "drivers": "mysql"},
+        {"pdo_available": True, "drivers": {}},
+        {"pdo_available": True, "drivers": None},
+    ):
+        result = _inspect_php_with_pdo(
+            monkeypatch,
+            _pdo_json_response(payload),
+        )
+
+        assert result["pdo"]["available"] is None
+        assert result["pdo"]["indeterminate"] is True
+        assert result["pdo"]["error"]
+
+
+def test_inspect_php_marks_pdo_indeterminate_on_non_string_drivers(
+    monkeypatch,
+):
+    for drivers in (
+        ["mysql", 123],
+        [None],
+        [["mysql"]],
+    ):
+        result = _inspect_php_with_pdo(
+            monkeypatch,
+            _pdo_json_response({
+                "pdo_available": True,
+                "drivers": drivers,
+            }),
+        )
+
+        assert result["pdo"]["available"] is None
+        assert result["pdo"]["indeterminate"] is True
+        assert result["pdo"]["error"]
+
+
+def test_inspect_php_marks_pdo_indeterminate_when_unavailable_with_drivers(
+    monkeypatch,
+):
+    result = _inspect_php_with_pdo(
+        monkeypatch,
+        _pdo_json_response({
+            "pdo_available": False,
+            "drivers": ["mysql"],
+        }),
+    )
+
+    assert result["pdo"]["available"] is None
+    assert result["pdo"]["drivers"] == []
+    assert result["pdo"]["indeterminate"] is True
+    assert result["pdo"]["error"]
+
+
+def test_inspect_php_pdo_probe_preserves_mysql_and_postgresql_inventory(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly(
+            driver_responses={
+                "mysqli": {
+                    "returncode": 0,
+                    "stdout": "mysqli support => enabled",
+                    "stderr": "",
+                },
+                "pdo_mysql": {
+                    "returncode": 0,
+                    "stdout": "PDO Driver for MySQL => enabled",
+                    "stderr": "",
+                },
+                "pgsql": {
+                    "returncode": 0,
+                    "stdout": "pgsql support => enabled",
+                    "stderr": "",
+                },
+                "pdo_pgsql": {
+                    "returncode": 0,
+                    "stdout": "PDO Driver for PostgreSQL => enabled",
+                    "stderr": "",
+                },
+            },
+            pdo_response=_pdo_json_response({
+                "pdo_available": True,
+                "drivers": ["mysql", "pgsql"],
+            }),
+        ),
+    )
+
+    result = php.inspect_php()
+
+    assert result["mysql"] == {
+        "mysqli": {
+            "available": True,
+            "summary": "mysqli support => enabled",
+        },
+        "pdo_mysql": {
+            "available": True,
+            "summary": "PDO Driver for MySQL => enabled",
+        },
+    }
+    assert result["postgresql"] == {
+        "pgsql": {
+            "available": True,
+            "summary": "pgsql support => enabled",
+        },
+        "pdo_pgsql": {
+            "available": True,
+            "summary": "PDO Driver for PostgreSQL => enabled",
+        },
+    }
+    assert result["pdo"] == {
+        "available": True,
+        "drivers": ["mysql", "pgsql"],
     }
