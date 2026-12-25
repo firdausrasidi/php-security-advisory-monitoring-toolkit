@@ -339,6 +339,7 @@ def inspect_php():
         "extensions": [],
         "directives": {},
         "mysql": {},
+        "postgresql": {},
         "opcache": {},
         "errors": [],
     }
@@ -389,6 +390,7 @@ def inspect_php():
             break
 
     modules = run_readonly([binary, "-m"])
+    extension_inventory_ok = modules["returncode"] == 0
 
     result["extensions"] = sorted({
         line.strip()
@@ -427,6 +429,35 @@ def inspect_php():
                 else None
             ),
         }
+
+    for ext in ["pgsql", "pdo_pgsql"]:
+        r = run_readonly([binary, "--ri", ext])
+        returncode = r["returncode"]
+
+        if returncode == 0:
+            indeterminate = False
+        elif (
+            returncode is not None
+            and extension_inventory_ok
+            and ext not in result["extensions"]
+        ):
+            indeterminate = False
+        else:
+            indeterminate = True
+
+        entry = {
+            "available": returncode == 0,
+            "summary": (
+                r["stdout"][:1200]
+                if returncode == 0
+                else None
+            ),
+        }
+
+        if indeterminate:
+            entry["indeterminate"] = True
+
+        result["postgresql"][ext] = entry
 
     result["opcache"] = inspect_opcache(binary)
 

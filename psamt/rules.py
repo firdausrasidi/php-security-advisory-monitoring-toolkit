@@ -622,6 +622,33 @@ def evaluate(php: dict, fpm: dict):
                 status="NEEDS_REVIEW",
             )
 
+        postgresql = php.get("postgresql")
+
+        if isinstance(postgresql, dict):
+            pgsql = postgresql.get("pgsql")
+            pdo_pgsql = postgresql.get("pdo_pgsql")
+
+            if (
+                isinstance(pgsql, dict)
+                and isinstance(pdo_pgsql, dict)
+                and pgsql.get("available") is False
+                and pdo_pgsql.get("available") is False
+                and not pgsql.get("indeterminate")
+                and not pdo_pgsql.get("indeterminate")
+            ):
+                add(
+                    "DB-002",
+                    "INFO",
+                    "No PostgreSQL PHP driver detected",
+                    (
+                        "Neither pgsql nor pdo_pgsql was detected "
+                        "by PHP CLI."
+                    ),
+                    "Install only the PostgreSQL PHP driver "
+                    "required by the application.",
+                    status="NEEDS_REVIEW",
+                )
+
     # ---------------------------------------------------------
     # PHP-FPM checks - independent of PHP CLI availability
     # ---------------------------------------------------------

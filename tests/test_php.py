@@ -564,3 +564,781 @@ def test_opcache_preload_user_is_collected(monkeypatch):
         result["configuration"]["opcache.preload_user"]
         == "root"
     )
+
+
+def mock_inspect_php_run_readonly(driver_responses=None):
+    driver_responses = driver_responses or {}
+
+    def fake_run_readonly(args, timeout=8):
+        if "-r" in args:
+            return {
+                "returncode": 0,
+                "stdout": "",
+                "stderr": "",
+            }
+
+        if "--ri" in args:
+            extension = args[args.index("--ri") + 1]
+
+            if extension in driver_responses:
+                return dict(driver_responses[extension])
+
+            return {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": f"Extension not found: {extension}",
+            }
+
+        if args[-1] == "-v":
+            return {
+                "returncode": 0,
+                "stdout": "PHP 8.3.0 (cli) (built: Jan 1 2025)",
+                "stderr": "",
+            }
+
+        if args[-1] == "--ini":
+            return {
+                "returncode": 0,
+                "stdout": (
+                    "Loaded Configuration File: /etc/php.ini\n"
+                    "Scan for additional .ini files in: /etc/php.d\n"
+                ),
+                "stderr": "",
+            }
+
+        if args[-1] == "-i":
+            return {
+                "returncode": 0,
+                "stdout": "Server API => Command Line Interface\n",
+                "stderr": "",
+            }
+
+        if args[-1] == "-m":
+            return {
+                "returncode": 0,
+                "stdout": "PHP\nmysqli\npdo_mysql\n",
+                "stderr": "",
+            }
+
+        raise AssertionError(f"Unexpected command: {args}")
+
+    return fake_run_readonly
+
+
+def test_inspect_php_reports_both_mysql_drivers_available(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly({
+            "mysqli": {
+                "returncode": 0,
+                "stdout": "mysqli support => enabled",
+                "stderr": "",
+            },
+            "pdo_mysql": {
+                "returncode": 0,
+                "stdout": "PDO Driver for MySQL => enabled",
+                "stderr": "",
+            },
+        }),
+    )
+
+    result = php.inspect_php()
+
+    assert result["available"] is True
+    assert result["mysql"]["mysqli"] == {
+        "available": True,
+        "summary": "mysqli support => enabled",
+    }
+    assert result["mysql"]["pdo_mysql"] == {
+        "available": True,
+        "summary": "PDO Driver for MySQL => enabled",
+    }
+
+
+def test_inspect_php_reports_only_mysqli_available(monkeypatch):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly({
+            "mysqli": {
+                "returncode": 0,
+                "stdout": "mysqli support => enabled",
+                "stderr": "",
+            },
+            "pdo_mysql": {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": "Extension not found",
+            },
+        }),
+    )
+
+    result = php.inspect_php()
+
+    assert result["mysql"]["mysqli"]["available"] is True
+    assert result["mysql"]["pdo_mysql"] == {
+        "available": False,
+        "summary": None,
+    }
+
+
+def test_inspect_php_reports_only_pdo_mysql_available(monkeypatch):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly({
+            "mysqli": {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": "Extension not found",
+            },
+            "pdo_mysql": {
+                "returncode": 0,
+                "stdout": "PDO Driver for MySQL => enabled",
+                "stderr": "",
+            },
+        }),
+    )
+
+    result = php.inspect_php()
+
+    assert result["mysql"]["mysqli"] == {
+        "available": False,
+        "summary": None,
+    }
+    assert result["mysql"]["pdo_mysql"]["available"] is True
+
+
+def test_inspect_php_reports_both_mysql_drivers_unavailable(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly({
+            "mysqli": {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": "Extension not found",
+            },
+            "pdo_mysql": {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": "Extension not found",
+            },
+        }),
+    )
+
+    result = php.inspect_php()
+
+    assert result["mysql"] == {
+        "mysqli": {"available": False, "summary": None},
+        "pdo_mysql": {"available": False, "summary": None},
+    }
+
+
+def test_inspect_php_without_php_cli_skips_mysql_inspection(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: None,
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("run_readonly must not be called")
+        ),
+    )
+
+    result = php.inspect_php()
+
+    assert result["available"] is False
+    assert result["mysql"] == {}
+    assert result["errors"] == [
+        "PHP CLI binary not found in PATH"
+    ]
+
+
+def test_inspect_php_handles_mysql_ri_failure_and_timeout(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly({
+            "mysqli": {
+                "returncode": 1,
+                "stdout": "partial output",
+                "stderr": "Command failed",
+            },
+            "pdo_mysql": {
+                "returncode": None,
+                "stdout": "",
+                "stderr": "timed out",
+            },
+        }),
+    )
+
+    result = php.inspect_php()
+
+    assert result["mysql"]["mysqli"] == {
+        "available": False,
+        "summary": None,
+    }
+    assert result["mysql"]["pdo_mysql"] == {
+        "available": False,
+        "summary": None,
+    }
+
+
+def test_inspect_php_truncates_mysql_driver_summary(monkeypatch):
+    from psamt.inspectors import php
+
+    long_summary = "x" * 1500
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly({
+            "mysqli": {
+                "returncode": 0,
+                "stdout": long_summary,
+                "stderr": "",
+            },
+            "pdo_mysql": {
+                "returncode": 0,
+                "stdout": "short",
+                "stderr": "",
+            },
+        }),
+    )
+
+    result = php.inspect_php()
+
+    assert len(result["mysql"]["mysqli"]["summary"]) == 1200
+    assert result["mysql"]["mysqli"]["summary"] == "x" * 1200
+    assert result["mysql"]["pdo_mysql"]["summary"] == "short"
+
+
+def test_run_readonly_returns_safe_result_on_php_timeout(
+    monkeypatch,
+):
+    import subprocess
+
+    from psamt.inspectors import php
+
+    def fake_run(*args, **kwargs):
+        raise subprocess.TimeoutExpired(
+            args[0],
+            kwargs.get("timeout", 8),
+        )
+
+    monkeypatch.setattr(php.subprocess, "run", fake_run)
+
+    result = php.run_readonly(["php", "--ri", "mysqli"])
+
+    assert result["returncode"] is None
+    assert result["stdout"] == ""
+    assert result["stderr"]
+
+
+def test_run_readonly_returns_safe_result_on_oserror(monkeypatch):
+    from psamt.inspectors import php
+
+    def fake_run(*args, **kwargs):
+        raise OSError("No such file or directory")
+
+    monkeypatch.setattr(php.subprocess, "run", fake_run)
+
+    result = php.run_readonly(["php", "--ri", "mysqli"])
+
+    assert result["returncode"] is None
+    assert result["stdout"] == ""
+    assert result["stderr"] == "No such file or directory"
+
+
+def test_inspect_php_reports_both_postgresql_drivers_available(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly({
+            "pgsql": {
+                "returncode": 0,
+                "stdout": "pgsql support => enabled",
+                "stderr": "",
+            },
+            "pdo_pgsql": {
+                "returncode": 0,
+                "stdout": "PDO Driver for PostgreSQL => enabled",
+                "stderr": "",
+            },
+        }),
+    )
+
+    result = php.inspect_php()
+
+    assert result["postgresql"]["pgsql"] == {
+        "available": True,
+        "summary": "pgsql support => enabled",
+    }
+    assert result["postgresql"]["pdo_pgsql"] == {
+        "available": True,
+        "summary": "PDO Driver for PostgreSQL => enabled",
+    }
+
+
+def test_inspect_php_reports_only_pgsql_available(monkeypatch):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly({
+            "pgsql": {
+                "returncode": 0,
+                "stdout": "pgsql support => enabled",
+                "stderr": "",
+            },
+            "pdo_pgsql": {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": "Extension not found",
+            },
+        }),
+    )
+
+    result = php.inspect_php()
+
+    assert result["postgresql"]["pgsql"]["available"] is True
+    assert result["postgresql"]["pdo_pgsql"] == {
+        "available": False,
+        "summary": None,
+    }
+
+
+def test_inspect_php_reports_only_pdo_pgsql_available(monkeypatch):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly({
+            "pgsql": {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": "Extension not found",
+            },
+            "pdo_pgsql": {
+                "returncode": 0,
+                "stdout": "PDO Driver for PostgreSQL => enabled",
+                "stderr": "",
+            },
+        }),
+    )
+
+    result = php.inspect_php()
+
+    assert result["postgresql"]["pgsql"] == {
+        "available": False,
+        "summary": None,
+    }
+    assert result["postgresql"]["pdo_pgsql"]["available"] is True
+
+
+def test_inspect_php_reports_both_postgresql_drivers_unavailable(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly({
+            "pgsql": {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": "Extension not found",
+            },
+            "pdo_pgsql": {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": "Extension not found",
+            },
+        }),
+    )
+
+    result = php.inspect_php()
+
+    assert result["postgresql"] == {
+        "pgsql": {"available": False, "summary": None},
+        "pdo_pgsql": {"available": False, "summary": None},
+    }
+
+
+def test_inspect_php_without_php_cli_has_empty_postgresql_inventory(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: None,
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("run_readonly must not be called")
+        ),
+    )
+
+    result = php.inspect_php()
+
+    assert result["available"] is False
+    assert result["mysql"] == {}
+    assert result["postgresql"] == {}
+
+
+def test_inspect_php_handles_postgresql_ri_nonzero_result(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly({
+            "pgsql": {
+                "returncode": 1,
+                "stdout": "partial output",
+                "stderr": "Command failed",
+            },
+            "pdo_pgsql": {
+                "returncode": 2,
+                "stdout": "",
+                "stderr": "Extension not found",
+            },
+        }),
+    )
+
+    result = php.inspect_php()
+
+    assert result["postgresql"]["pgsql"] == {
+        "available": False,
+        "summary": None,
+    }
+    assert result["postgresql"]["pdo_pgsql"] == {
+        "available": False,
+        "summary": None,
+    }
+
+
+def test_inspect_php_handles_postgresql_ri_timeout_result(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly({
+            "pgsql": {
+                "returncode": 0,
+                "stdout": "pgsql support => enabled",
+                "stderr": "",
+            },
+            "pdo_pgsql": {
+                "returncode": None,
+                "stdout": "",
+                "stderr": "timed out",
+            },
+        }),
+    )
+
+    result = php.inspect_php()
+
+    assert result["postgresql"]["pgsql"]["available"] is True
+    assert result["postgresql"]["pdo_pgsql"] == {
+        "available": False,
+        "summary": None,
+        "indeterminate": True,
+    }
+
+
+def test_inspect_php_truncates_postgresql_driver_summary(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    long_summary = "y" * 1500
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly({
+            "pgsql": {
+                "returncode": 0,
+                "stdout": long_summary,
+                "stderr": "",
+            },
+            "pdo_pgsql": {
+                "returncode": 0,
+                "stdout": "short",
+                "stderr": "",
+            },
+        }),
+    )
+
+    result = php.inspect_php()
+
+    assert len(result["postgresql"]["pgsql"]["summary"]) == 1200
+    assert result["postgresql"]["pgsql"]["summary"] == "y" * 1200
+    assert result["postgresql"]["pdo_pgsql"]["summary"] == "short"
+
+
+def test_inspect_php_preserves_mysql_inventory_with_postgresql(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly({
+            "mysqli": {
+                "returncode": 0,
+                "stdout": "mysqli support => enabled",
+                "stderr": "",
+            },
+            "pdo_mysql": {
+                "returncode": 0,
+                "stdout": "PDO Driver for MySQL => enabled",
+                "stderr": "",
+            },
+            "pgsql": {
+                "returncode": 0,
+                "stdout": "pgsql support => enabled",
+                "stderr": "",
+            },
+            "pdo_pgsql": {
+                "returncode": 0,
+                "stdout": "PDO Driver for PostgreSQL => enabled",
+                "stderr": "",
+            },
+        }),
+    )
+
+    result = php.inspect_php()
+
+    assert result["mysql"] == {
+        "mysqli": {
+            "available": True,
+            "summary": "mysqli support => enabled",
+        },
+        "pdo_mysql": {
+            "available": True,
+            "summary": "PDO Driver for MySQL => enabled",
+        },
+    }
+    assert result["postgresql"] == {
+        "pgsql": {
+            "available": True,
+            "summary": "pgsql support => enabled",
+        },
+        "pdo_pgsql": {
+            "available": True,
+            "summary": "PDO Driver for PostgreSQL => enabled",
+        },
+    }
+
+
+def test_inspect_php_marks_postgresql_indeterminate_when_inventory_fails(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    base = mock_inspect_php_run_readonly({
+        "pgsql": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "Extension not found",
+        },
+        "pdo_pgsql": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "Extension not found",
+        },
+    })
+
+    def fake_run_readonly(args, timeout=8):
+        if args[-1] == "-m":
+            return {
+                "returncode": None,
+                "stdout": "",
+                "stderr": "timed out",
+            }
+
+        return base(args, timeout)
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(php, "run_readonly", fake_run_readonly)
+
+    result = php.inspect_php()
+
+    assert result["postgresql"] == {
+        "pgsql": {
+            "available": False,
+            "summary": None,
+            "indeterminate": True,
+        },
+        "pdo_pgsql": {
+            "available": False,
+            "summary": None,
+            "indeterminate": True,
+        },
+    }
+
+
+def test_inspect_php_marks_postgresql_indeterminate_on_inconsistent_inventory(
+    monkeypatch,
+):
+    from psamt.inspectors import php
+
+    base = mock_inspect_php_run_readonly({
+        "pgsql": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "Extension query failed",
+        },
+        "pdo_pgsql": {
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "Extension not found",
+        },
+    })
+
+    def fake_run_readonly(args, timeout=8):
+        if args[-1] == "-m":
+            return {
+                "returncode": 0,
+                "stdout": "PHP\npgsql\n",
+                "stderr": "",
+            }
+
+        return base(args, timeout)
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(php, "run_readonly", fake_run_readonly)
+
+    result = php.inspect_php()
+
+    assert result["postgresql"]["pgsql"] == {
+        "available": False,
+        "summary": None,
+        "indeterminate": True,
+    }
+    assert result["postgresql"]["pdo_pgsql"] == {
+        "available": False,
+        "summary": None,
+    }

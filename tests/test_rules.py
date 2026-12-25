@@ -1,4 +1,6 @@
 
+import pytest
+
 from psamt.rules import evaluate, is_world_writable
 
 
@@ -2510,3 +2512,312 @@ def test_opc_010_does_not_flag_when_php_cli_is_unavailable():
     )
 
     assert not any(x["rule_id"] == "OPC-010" for x in result)
+
+
+def _db001_php(mysql, available=True):
+    php = {
+        "available": available,
+        "opcache": {"Zend OPcache": {"available": True}},
+    }
+
+    if mysql is not ...:
+        php["mysql"] = mysql
+
+    return php
+
+
+def _db001_findings(php):
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    return [x for x in result if x["rule_id"] == "DB-001"]
+
+
+def test_db_001_detects_both_mysql_drivers_unavailable():
+    findings = _db001_findings(
+        _db001_php({
+            "mysqli": {"available": False},
+            "pdo_mysql": {"available": False},
+        })
+    )
+
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding["severity"] == "INFO"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert finding["title"] == "No MySQL PHP driver detected"
+    assert finding["evidence"] == (
+        "Neither mysqli nor pdo_mysql was reported by PHP CLI."
+    )
+    assert "Install only the database driver required" in (
+        finding["recommendation"]
+    )
+
+
+def test_db_001_does_not_flag_when_only_mysqli_available():
+    findings = _db001_findings(
+        _db001_php({
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": False},
+        })
+    )
+
+    assert findings == []
+
+
+def test_db_001_does_not_flag_when_only_pdo_mysql_available():
+    findings = _db001_findings(
+        _db001_php({
+            "mysqli": {"available": False},
+            "pdo_mysql": {"available": True},
+        })
+    )
+
+    assert findings == []
+
+
+def test_db_001_does_not_flag_when_both_mysql_drivers_available():
+    findings = _db001_findings(
+        _db001_php({
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        })
+    )
+
+    assert findings == []
+
+
+def test_db_001_does_not_flag_when_php_cli_unavailable():
+    findings = _db001_findings(
+        _db001_php(
+            {
+                "mysqli": {"available": False},
+                "pdo_mysql": {"available": False},
+            },
+            available=False,
+        )
+    )
+
+    assert findings == []
+
+
+def test_db_001_detects_missing_mysql_data_when_php_available():
+    assert len(_db001_findings(_db001_php(...))) == 1
+    assert len(_db001_findings(_db001_php({}))) == 1
+    assert len(_db001_findings(
+        _db001_php({"mysqli": {"available": False}})
+    )) == 1
+    assert len(_db001_findings(
+        _db001_php({"mysqli": {}, "pdo_mysql": {}})
+    )) == 1
+
+
+def test_db_001_existing_behavior_with_malformed_mysql_data():
+    with pytest.raises(AttributeError):
+        _db001_findings(
+            _db001_php({
+                "mysqli": None,
+                "pdo_mysql": {"available": False},
+            })
+        )
+
+    with pytest.raises(AttributeError):
+        evaluate(
+            {
+                "available": True,
+                "mysql": None,
+                "opcache": {"Zend OPcache": {"available": True}},
+            },
+            {"active_services": ["php-fpm"], "config_files": []},
+        )
+
+
+def _db002_php(postgresql=..., available=True, mysql=None):
+    php = {
+        "available": available,
+        "opcache": {"Zend OPcache": {"available": True}},
+        "mysql": (
+            {
+                "mysqli": {"available": True},
+                "pdo_mysql": {"available": True},
+            }
+            if mysql is None
+            else mysql
+        ),
+    }
+
+    if postgresql is not ...:
+        php["postgresql"] = postgresql
+
+    return php
+
+
+def _db002_findings(php):
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    return [x for x in result if x["rule_id"] == "DB-002"]
+
+
+def test_db_002_detects_both_postgresql_drivers_confirmed_absent():
+    findings = _db002_findings(
+        _db002_php({
+            "pgsql": {"available": False, "summary": None},
+            "pdo_pgsql": {"available": False, "summary": None},
+        })
+    )
+
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding["severity"] == "INFO"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert finding["title"] == "No PostgreSQL PHP driver detected"
+    assert finding["evidence"] == (
+        "Neither pgsql nor pdo_pgsql was detected by PHP CLI."
+    )
+    assert finding["recommendation"] == (
+        "Install only the PostgreSQL PHP driver "
+        "required by the application."
+    )
+
+
+def test_db_002_does_not_flag_when_pgsql_available():
+    findings = _db002_findings(
+        _db002_php({
+            "pgsql": {"available": True, "summary": "enabled"},
+            "pdo_pgsql": {"available": False, "summary": None},
+        })
+    )
+
+    assert findings == []
+
+
+def test_db_002_does_not_flag_when_pdo_pgsql_available():
+    findings = _db002_findings(
+        _db002_php({
+            "pgsql": {"available": False, "summary": None},
+            "pdo_pgsql": {"available": True, "summary": "enabled"},
+        })
+    )
+
+    assert findings == []
+
+
+def test_db_002_does_not_flag_when_both_postgresql_drivers_available():
+    findings = _db002_findings(
+        _db002_php({
+            "pgsql": {"available": True, "summary": "enabled"},
+            "pdo_pgsql": {"available": True, "summary": "enabled"},
+        })
+    )
+
+    assert findings == []
+
+
+def test_db_002_does_not_flag_when_php_cli_unavailable():
+    findings = _db002_findings(
+        _db002_php(
+            {
+                "pgsql": {"available": False, "summary": None},
+                "pdo_pgsql": {"available": False, "summary": None},
+            },
+            available=False,
+        )
+    )
+
+    assert findings == []
+
+
+def test_db_002_does_not_flag_indeterminate_inspection():
+    for postgresql in (
+        {
+            "pgsql": {
+                "available": False,
+                "summary": None,
+                "indeterminate": True,
+            },
+            "pdo_pgsql": {"available": False, "summary": None},
+        },
+        {
+            "pgsql": {"available": False, "summary": None},
+            "pdo_pgsql": {
+                "available": False,
+                "summary": None,
+                "indeterminate": True,
+            },
+        },
+        {
+            "pgsql": {
+                "available": False,
+                "summary": None,
+                "indeterminate": True,
+            },
+            "pdo_pgsql": {
+                "available": False,
+                "summary": None,
+                "indeterminate": True,
+            },
+        },
+    ):
+        assert _db002_findings(_db002_php(postgresql)) == []
+
+
+def test_db_002_ignores_missing_postgresql_inventory():
+    assert _db002_findings(_db002_php(...)) == []
+    assert _db002_findings(_db002_php(None)) == []
+    assert _db002_findings(_db002_php({})) == []
+    assert _db002_findings(
+        _db002_php({
+            "pgsql": {"available": False, "summary": None},
+        })
+    ) == []
+
+
+def test_db_002_ignores_malformed_postgresql_inventory_safely():
+    malformed_values = (
+        None,
+        [],
+        "invalid",
+        {
+            "pgsql": None,
+            "pdo_pgsql": {"available": False, "summary": None},
+        },
+        {
+            "pgsql": {"available": "false"},
+            "pdo_pgsql": {"available": False, "summary": None},
+        },
+        {
+            "pgsql": {"available": False, "indeterminate": "yes"},
+            "pdo_pgsql": {"available": False, "summary": None},
+        },
+    )
+
+    for postgresql in malformed_values:
+        assert _db002_findings(_db002_php(postgresql)) == []
+
+
+def test_db_001_behavior_remains_unchanged_with_postgresql_inventory():
+    findings = evaluate(
+        _db002_php(
+            {
+                "pgsql": {"available": True, "summary": "enabled"},
+                "pdo_pgsql": {"available": True, "summary": "enabled"},
+            },
+            mysql={
+                "mysqli": {"available": False},
+                "pdo_mysql": {"available": False},
+            },
+        ),
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    db_001 = [x for x in findings if x["rule_id"] == "DB-001"]
+    assert len(db_001) == 1
+    assert db_001[0]["severity"] == "INFO"
+    assert db_001[0]["status"] == "NEEDS_REVIEW"
+    assert db_001[0]["title"] == "No MySQL PHP driver detected"
+    assert not any(x["rule_id"] == "DB-002" for x in findings)
