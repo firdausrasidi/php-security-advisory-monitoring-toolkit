@@ -21,6 +21,7 @@ OPCACHE_DIRECTIVES = [
     "opcache.restrict_api",
     "opcache.file_cache",
     "opcache.preload",
+    "opcache.preload_user",
 ]
 
 

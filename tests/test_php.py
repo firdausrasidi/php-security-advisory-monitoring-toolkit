@@ -540,3 +540,27 @@ def test_inspect_opcache_preload_symlink_target_stat_error(
     assert result["is_file"] is None
     assert result["mode"] is None
     assert result["error"] == "Target stat denied"
+
+
+def test_opcache_preload_user_is_collected(monkeypatch):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_run_readonly(
+            config={
+                "opcache.enable": "1",
+                "opcache.enable_cli": "1",
+                "opcache.preload": "/srv/app/preload.php",
+                "opcache.preload_user": "root",
+            },
+        ),
+    )
+
+    result = inspect_opcache("/usr/bin/php")
+
+    assert (
+        result["configuration"]["opcache.preload_user"]
+        == "root"
+    )

@@ -2396,3 +2396,117 @@ def test_opc_009_deduplicates_equivalent_paths_without_hiding_error():
     assert len(findings) == 1
     assert findings[0]["severity"] == "INFO"
     assert "Permission denied" in findings[0]["evidence"]
+
+
+def _opc010_php(preload, preload_user, available=True):
+    configuration = {}
+
+    if preload is not None:
+        configuration["opcache.preload"] = preload
+
+    if preload_user is not None:
+        configuration["opcache.preload_user"] = preload_user
+
+    return {
+        "available": available,
+        "opcache": {
+            "Zend OPcache": {"available": True},
+            "configuration": configuration,
+        },
+        "mysql": {
+            "mysqli": {"available": True},
+            "pdo_mysql": {"available": True},
+        },
+    }
+
+
+def test_opc_010_detects_root_preload_user():
+    result = evaluate(
+        _opc010_php("/srv/app/preload.php", "root"),
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    findings = [x for x in result if x["rule_id"] == "OPC-010"]
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding["severity"] == "MEDIUM"
+    assert finding["status"] == "NEEDS_REVIEW"
+    assert finding["title"] == (
+        "OPcache preload is configured to run as root"
+    )
+    assert "/srv/app/preload.php" in finding["evidence"]
+    assert "opcache.preload_user=root" in finding["evidence"]
+    assert "PHP CLI configuration" in finding["evidence"]
+    assert "not verified actual preload execution" in finding["recommendation"]
+    assert "PHP-FPM" in finding["recommendation"]
+
+
+def test_opc_010_ignores_empty_preload_with_root_user():
+    result = evaluate(
+        _opc010_php("", "root"),
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(x["rule_id"] == "OPC-010" for x in result)
+
+
+def test_opc_010_ignores_missing_preload_with_root_user():
+    result = evaluate(
+        _opc010_php(None, "root"),
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(x["rule_id"] == "OPC-010" for x in result)
+
+
+def test_opc_010_ignores_missing_preload_user():
+    result = evaluate(
+        _opc010_php("/srv/app/preload.php", None),
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(x["rule_id"] == "OPC-010" for x in result)
+
+
+def test_opc_010_ignores_non_root_preload_user():
+    result = evaluate(
+        _opc010_php("/srv/app/preload.php", "www-data"),
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(x["rule_id"] == "OPC-010" for x in result)
+
+
+def test_opc_010_normalizes_preload_user_whitespace_and_case():
+    for user_value in (" ROOT ", "Root", " root\n"):
+        result = evaluate(
+            _opc010_php("/srv/app/preload.php", user_value),
+            {"active_services": ["php-fpm"], "config_files": []},
+        )
+
+        assert any(x["rule_id"] == "OPC-010" for x in result)
+
+
+def test_opc_010_does_not_flag_when_opcache_is_unavailable():
+    php = _opc010_php("/srv/app/preload.php", "root")
+    php["opcache"]["Zend OPcache"]["available"] = False
+
+    result = evaluate(
+        php,
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(x["rule_id"] == "OPC-010" for x in result)
+
+
+def test_opc_010_does_not_flag_when_php_cli_is_unavailable():
+    result = evaluate(
+        _opc010_php(
+            "/srv/app/preload.php",
+            "root",
+            available=False,
+        ),
+        {"active_services": ["php-fpm"], "config_files": []},
+    )
+
+    assert not any(x["rule_id"] == "OPC-010" for x in result)

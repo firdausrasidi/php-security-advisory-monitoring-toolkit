@@ -572,6 +572,40 @@ def evaluate(php: dict, fpm: dict):
                         status="NEEDS_REVIEW",
                     )
 
+        # OPC-010: Review OPcache preload configured to run as root.
+        preload = opcache_config.get("opcache.preload")
+        preload_user = opcache_config.get(
+            "opcache.preload_user"
+        )
+
+        if (
+            php.get("available") is True
+            and opcache.get("Zend OPcache", {}).get("available")
+            and isinstance(preload, str)
+            and preload.strip()
+            and isinstance(preload_user, str)
+            and preload_user.strip().lower() == "root"
+        ):
+            add(
+                "OPC-010",
+                "MEDIUM",
+                "OPcache preload is configured to run as root",
+                (
+                    f"opcache.preload={preload.strip()!r}, "
+                    "opcache.preload_user=root "
+                    "(PHP CLI configuration)"
+                ),
+                "PHP documentation disallows preloading as root "
+                "by default for security reasons unless explicitly "
+                "configured through opcache.preload_user. Review "
+                "whether running preload code as root is genuinely "
+                "necessary. Verify the actual server startup "
+                "configuration and effective PHP-FPM or web SAPI "
+                "behavior. PSAMT has not verified actual preload "
+                "execution or runtime identity.",
+                status="NEEDS_REVIEW",
+            )
+
         mysql = php.get("mysql", {})
 
         if (
