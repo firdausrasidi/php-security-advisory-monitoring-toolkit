@@ -6,7 +6,7 @@ This guide explains how PSAMT inspects database driver availability in the local
 
 The database driver audit is a **PHP extension availability audit**. It does not connect to a database server, validate credentials, inspect database grants, or prove that an application can reach or use a database.
 
-PSAMT performs read-only inspection of the PHP CLI environment. It does not install, enable, disable, or modify PHP extensions or configuration files.
+PSAMT performs read-only inspection of the PHP CLI environment. It does not install, enable, disable, or modify PHP extensions or configuration files. It also performs a read-only PDO driver availability probe using `PDO::getAvailableDrivers()`; this probe does not instantiate PDO or connect to a database.
 
 > **Important:** Findings with status `NEEDS_REVIEW` require administrator review. A missing or present driver is configuration evidence, not automatically a confirmed vulnerability.
 
@@ -30,6 +30,15 @@ PSAMT inspects four PHP extensions in two database families:
 
 Each driver is inspected independently. Availability of one driver does not imply availability of the other. For example, `mysqli` may be available while `pdo_mysql` is unavailable, and `pgsql` may be available while `pdo_pgsql` is unavailable.
 
+PSAMT also records PDO driver identifiers reported by `PDO::getAvailableDrivers()`. These identifiers are distinct from PHP extension names:
+
+| PHP extension name | PDO driver identifier |
+|---|---|
+| `pdo_mysql` | `mysql` |
+| `pdo_pgsql` | `pgsql` |
+
+`mysqli` and `pgsql` are not PDO driver identifiers. PDO driver identifiers are preserved exactly as returned by PHP.
+
 ## 3. Detection Methodology
 
 PSAMT uses the installed PHP CLI binary (`php`) for driver inspection:
@@ -47,6 +56,8 @@ PSAMT uses the installed PHP CLI binary (`php`) for driver inspection:
    ```bash
    php --ri <extension>
    ```
+
+5. PSAMT executes one fixed PHP CLI `-r` probe through the existing read-only command runner to inspect PDO availability and call `PDO::getAvailableDrivers()` only when PDO is available. The probe does not instantiate PDO, use a DSN, connect to a database, or read application configuration or credentials.
 
 Each driver entry records:
 
@@ -77,9 +88,51 @@ The inspection result is stored under `php["mysql"]` and `php["postgresql"]`:
             "summary": None,
             "indeterminate": True
         }
+    },
+    "pdo": {
+        "available": True,
+        "drivers": ["mysql", "pgsql"]
     }
 }
 ```
+
+### PDO Driver Availability Probe
+
+The PDO probe emits one JSON object with:
+
+- `pdo_available`: boolean indicating whether the PDO extension/class is available in the inspected PHP CLI environment.
+- `drivers`: list of PDO driver identifiers returned by `PDO::getAvailableDrivers()`.
+
+PSAMT accepts the probe result only when:
+
+- the command return code is `0`;
+- stdout parses as a JSON object;
+- `pdo_available` is a boolean;
+- `drivers` is a list of strings; and
+- the values are internally consistent (when `pdo_available` is `false`, `drivers` must be empty).
+
+Accepted result shapes are:
+
+```python
+# PDO available with drivers
+{"available": True, "drivers": ["mysql", "pgsql"]}
+
+# PDO available with no drivers
+{"available": True, "drivers": []}
+
+# PDO confirmed unavailable
+{"available": False, "drivers": []}
+
+# Indeterminate inspection
+{
+    "available": None,
+    "drivers": [],
+    "indeterminate": True,
+    "error": "..."
+}
+```
+
+Malformed JSON, empty output, unexpected types, inconsistent values, nonzero return codes, timeouts, and `OSError` produce an indeterminate result. They are not interpreted as confirmed PDO absence. The `error` value is bounded to a short message. When PHP CLI is unavailable, `php["pdo"]` remains an empty object `{}`.
 
 ### Successful Inspection, Confirmed Absence, and Indeterminate Results
 
@@ -194,6 +247,9 @@ For database driver findings:
 9. Missing or malformed PostgreSQL inventory data is treated conservatively: DB-002 is not emitted.
 10. Current MySQL evaluation assumes `php["mysql"]` and driver entries are dictionaries; malformed non-dictionary MySQL data can cause evaluation errors rather than a safe finding.
 11. PSAMT does not perform database connectivity tests during ordinary scans.
+12. PDO driver availability is collected through PHP CLI only; it does not prove PDO availability or registered drivers in PHP-FPM or Apache mod_php.
+13. PDO results do not prove database connectivity, credentials, server reachability, or application usage. PDO driver identifiers are raw names such as `mysql` and `pgsql`, not PHP extension names such as `pdo_mysql` and `pdo_pgsql`.
+14. PSAMT currently records PDO driver evidence without changing DB-001 or DB-002 or adding comparison rules between extension inspection and PDO driver availability.
 
 ## 8. Manual Verification
 
@@ -209,6 +265,14 @@ php --ri pdo_pgsql
 ```
 
 Use `php -m` to view loaded extensions and `php --ri <extension>` to view extension-specific information. A successful `php --ri` check confirms that the extension is loaded in the inspected PHP CLI environment; it does not test database connectivity.
+
+To inspect PDO driver identifiers manually without connecting to a database, check PDO availability first:
+
+```bash
+php -r 'if (extension_loaded("pdo") && class_exists("PDO", false)) { var_export(PDO::getAvailableDrivers()); } else { echo "PDO unavailable"; }'
+```
+
+PDO driver identifiers such as `mysql` and `pgsql` differ from extension names such as `pdo_mysql` and `pdo_pgsql`.
 
 When CLI and web environments differ, perform equivalent checks against the PHP runtime used by the relevant service (for example, the PHP-FPM binary/configuration or Apache mod_php environment). Confirm the loaded configuration with the same PHP binary or service runtime where possible, and do not assume CLI output applies to PHP-FPM.
 
@@ -233,7 +297,8 @@ When CLI and web environments differ, perform equivalent checks against the PHP 
 
 - For PostgreSQL, an entry with `"indeterminate": True` means PSAMT could not positively classify availability.
 - Possible causes include a timed-out or failed `php --ri` command, an `OSError` spawning the command, a failed `php -m` extension inventory, or inconsistent evidence where `php -m` lists an extension but `php --ri` fails.
-- Retry the scan and verify manually with `php -m` and `php --ri <extension>`.
+- For PDO, an indeterminate result has `available: null`, `indeterminate: true`, an empty `drivers` list, and a short `error` message. It is not treated as confirmed PDO absence.
+- Retry the scan and verify manually with `php -m`, `php --ri <extension>`, and the guarded PDO driver check.
 - DB-002 is intentionally suppressed for indeterminate results.
 
 ### CLI and FPM results differ
@@ -249,4 +314,4 @@ When CLI and web environments differ, perform equivalent checks against the PHP 
 | DB-001 | No MySQL PHP driver detected | INFO | NEEDS_REVIEW |
 | DB-002 | No PostgreSQL PHP driver detected | INFO | NEEDS_REVIEW |
 
-The database driver audit is a read-only PHP CLI extension availability review. It is not a database connectivity test and does not establish the effective configuration of PHP-FPM or another web SAPI.
+The database driver audit is a read-only PHP CLI extension and PDO driver availability review. It is not a database connectivity test and does not establish the effective configuration of PHP-FPM or another web SAPI.
