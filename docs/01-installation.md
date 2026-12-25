@@ -422,7 +422,7 @@ After successfully installing PSAMT, continue with the following guides:
 3. [PHP Runtime Audit](04-php-audit.md)
 4. [PHP-FPM Audit](05-php-fpm-audit.md)
 5. [OPcache Audit](06-opcache-audit.md)
-6. [MySQL Driver Audit](07-mysql-driver-audit.md)
+6. [Database Driver Audit](07-database-driver-audit.md)
 7. [CVE Monitoring](08-cve-monitoring.md)
 8. [Understanding Security Findings](09-understanding-findings.md)
 
