@@ -606,21 +606,29 @@ def evaluate(php: dict, fpm: dict):
                 status="NEEDS_REVIEW",
             )
 
-        mysql = php.get("mysql", {})
+        mysql = php.get("mysql")
 
-        if (
-            not mysql.get("mysqli", {}).get("available")
-            and not mysql.get("pdo_mysql", {}).get("available")
-        ):
-            add(
-                "DB-001",
-                "INFO",
-                "No MySQL PHP driver detected",
-                "Neither mysqli nor pdo_mysql was reported by PHP CLI.",
-                "Install only the database driver required by "
-                "the application.",
-                status="NEEDS_REVIEW",
-            )
+        if isinstance(mysql, dict):
+            mysqli = mysql.get("mysqli")
+            pdo_mysql = mysql.get("pdo_mysql")
+
+            if (
+                isinstance(mysqli, dict)
+                and isinstance(pdo_mysql, dict)
+                and mysqli.get("available") is False
+                and pdo_mysql.get("available") is False
+                and not mysqli.get("indeterminate")
+                and not pdo_mysql.get("indeterminate")
+            ):
+                add(
+                    "DB-001",
+                    "INFO",
+                    "No MySQL PHP driver detected",
+                    "Neither mysqli nor pdo_mysql was reported by PHP CLI.",
+                    "Install only the database driver required by "
+                    "the application.",
+                    status="NEEDS_REVIEW",
+                )
 
         postgresql = php.get("postgresql")
 

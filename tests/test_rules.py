@@ -1,6 +1,4 @@
 
-import pytest
-
 from psamt.rules import evaluate, is_world_writable
 
 
@@ -2603,35 +2601,87 @@ def test_db_001_does_not_flag_when_php_cli_unavailable():
     assert findings == []
 
 
-def test_db_001_detects_missing_mysql_data_when_php_available():
-    assert len(_db001_findings(_db001_php(...))) == 1
-    assert len(_db001_findings(_db001_php({}))) == 1
-    assert len(_db001_findings(
+def test_db_001_ignores_missing_mysql_inventory_when_php_available():
+    assert _db001_findings(_db001_php(...)) == []
+    assert _db001_findings(_db001_php(None)) == []
+    assert _db001_findings(_db001_php({})) == []
+    assert _db001_findings(
         _db001_php({"mysqli": {"available": False}})
-    )) == 1
-    assert len(_db001_findings(
+    ) == []
+    assert _db001_findings(
         _db001_php({"mysqli": {}, "pdo_mysql": {}})
-    )) == 1
+    ) == []
 
 
-def test_db_001_existing_behavior_with_malformed_mysql_data():
-    with pytest.raises(AttributeError):
-        _db001_findings(
-            _db001_php({
-                "mysqli": None,
-                "pdo_mysql": {"available": False},
-            })
-        )
+def test_db_001_ignores_malformed_mysql_data_without_raising():
+    malformed_roots = (
+        None,
+        [],
+        "invalid",
+    )
 
-    with pytest.raises(AttributeError):
-        evaluate(
-            {
-                "available": True,
-                "mysql": None,
-                "opcache": {"Zend OPcache": {"available": True}},
+    for mysql in malformed_roots:
+        assert _db001_findings(_db001_php(mysql)) == []
+
+    malformed_drivers = (
+        {
+            "mysqli": None,
+            "pdo_mysql": {"available": False},
+        },
+        {
+            "mysqli": {"available": "false"},
+            "pdo_mysql": {"available": False},
+        },
+        {
+            "mysqli": {"available": False, "indeterminate": "yes"},
+            "pdo_mysql": {"available": False},
+        },
+        {
+            "mysqli": ["invalid"],
+            "pdo_mysql": {"available": False},
+        },
+    )
+
+    for mysql in malformed_drivers:
+        assert _db001_findings(_db001_php(mysql)) == []
+
+
+def test_db_001_does_not_flag_when_either_mysql_inspection_indeterminate():
+    for mysql in (
+        {
+            "mysqli": {
+                "available": False,
+                "summary": None,
+                "indeterminate": True,
+                "error": "timed out",
             },
-            {"active_services": ["php-fpm"], "config_files": []},
-        )
+            "pdo_mysql": {"available": False, "summary": None},
+        },
+        {
+            "mysqli": {"available": False, "summary": None},
+            "pdo_mysql": {
+                "available": False,
+                "summary": None,
+                "indeterminate": True,
+                "error": "No such file or directory",
+            },
+        },
+        {
+            "mysqli": {
+                "available": False,
+                "summary": None,
+                "indeterminate": True,
+                "error": "Extension query failed",
+            },
+            "pdo_mysql": {
+                "available": False,
+                "summary": None,
+                "indeterminate": True,
+                "error": "Extension query failed",
+            },
+        },
+    ):
+        assert _db001_findings(_db001_php(mysql)) == []
 
 
 def _db002_php(postgresql=..., available=True, mysql=None):

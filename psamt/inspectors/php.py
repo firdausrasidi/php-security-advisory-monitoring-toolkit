@@ -128,6 +128,43 @@ def inspect_pdo(binary):
     }
 
 
+def _parse_extension_inventory(stdout):
+    lines = [
+        line.strip()
+        for line in stdout.splitlines()
+        if line.strip()
+    ]
+
+    if not lines or lines[0] != "[PHP Modules]":
+        return None
+
+    seen_zend = False
+    modules = []
+
+    for line in lines[1:]:
+        starts_bracket = line.startswith("[")
+        ends_bracket = line.endswith("]")
+
+        if starts_bracket or ends_bracket:
+            if not (starts_bracket and ends_bracket):
+                return None
+            if line == "[PHP Modules]":
+                return None
+            if line == "[Zend Modules]":
+                if seen_zend:
+                    return None
+                seen_zend = True
+                continue
+            return None
+
+        modules.append(line)
+
+    if not modules:
+        return None
+
+    return sorted(set(modules))
+
+
 def is_php_ini_enabled(value):
     """Interpret common enabled values returned by ini_get()."""
     if not isinstance(value, str):
@@ -472,13 +509,13 @@ def inspect_php():
             break
 
     modules = run_readonly([binary, "-m"])
-    extension_inventory_ok = modules["returncode"] == 0
-
-    result["extensions"] = sorted({
-        line.strip()
-        for line in modules["stdout"].splitlines()
-        if line.strip() and not line.startswith("[")
-    })
+    parsed_extensions = (
+        _parse_extension_inventory(modules["stdout"])
+        if modules["returncode"] == 0
+        else None
+    )
+    extension_inventory_ok = parsed_extensions is not None
+    result["extensions"] = parsed_extensions or []
 
     for key in [
         "expose_php",
@@ -502,22 +539,18 @@ def inspect_php():
 
     for ext in ["mysqli", "pdo_mysql"]:
         r = run_readonly([binary, "--ri", ext])
-
-        result["mysql"][ext] = {
-            "available": r["returncode"] == 0,
-            "summary": (
-                r["stdout"][:1200]
-                if r["returncode"] == 0
-                else None
-            ),
-        }
-
-    for ext in ["pgsql", "pdo_pgsql"]:
-        r = run_readonly([binary, "--ri", ext])
         returncode = r["returncode"]
+        conflict_error = None
 
         if returncode == 0:
-            indeterminate = False
+            if extension_inventory_ok and ext not in result["extensions"]:
+                indeterminate = True
+                conflict_error = (
+                    f"php --ri {ext} reported available but "
+                    "php -m did not list the extension"
+                )
+            else:
+                indeterminate = False
         elif (
             returncode is not None
             and extension_inventory_ok
@@ -527,17 +560,66 @@ def inspect_php():
         else:
             indeterminate = True
 
+        available = returncode == 0 and not indeterminate
         entry = {
-            "available": returncode == 0,
+            "available": available,
             "summary": (
                 r["stdout"][:1200]
-                if returncode == 0
+                if available
                 else None
             ),
         }
 
         if indeterminate:
             entry["indeterminate"] = True
+            message = str(
+                conflict_error
+                or r["stderr"]
+                or "MySQL driver inspection could not be completed"
+            ).strip()
+            if not message:
+                message = "MySQL driver inspection could not be completed"
+            entry["error"] = message[:200]
+
+        result["mysql"][ext] = entry
+
+    for ext in ["pgsql", "pdo_pgsql"]:
+        r = run_readonly([binary, "--ri", ext])
+        returncode = r["returncode"]
+        conflict_error = None
+
+        if returncode == 0:
+            if extension_inventory_ok and ext not in result["extensions"]:
+                indeterminate = True
+                conflict_error = (
+                    f"php --ri {ext} reported available but "
+                    "php -m did not list the extension"
+                )
+            else:
+                indeterminate = False
+        elif (
+            returncode is not None
+            and extension_inventory_ok
+            and ext not in result["extensions"]
+        ):
+            indeterminate = False
+        else:
+            indeterminate = True
+
+        available = returncode == 0 and not indeterminate
+        entry = {
+            "available": available,
+            "summary": (
+                r["stdout"][:1200]
+                if available
+                else None
+            ),
+        }
+
+        if indeterminate:
+            entry["indeterminate"] = True
+            if conflict_error:
+                entry["error"] = conflict_error[:200]
 
         result["postgresql"][ext] = entry
 

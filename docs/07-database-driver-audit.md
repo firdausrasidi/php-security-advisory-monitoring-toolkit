@@ -61,8 +61,16 @@ PSAMT uses the installed PHP CLI binary (`php`) for driver inspection:
 
 Each driver entry records:
 
-- `available`: `True` only when the `php --ri <extension>` command returns exit code `0`, otherwise `False`.
-- `summary`: up to the first 1,200 characters of command output when the command succeeds; otherwise `None`.
+- `available`: `True` only when the `php --ri <extension>` command returns exit code `0` and, when a valid `php -m` inventory is available, the inventory lists the extension. `False` is used for confirmed absence and for indeterminate results.
+- `summary`: up to the first 1,200 characters of successful `php --ri` output when the entry is confirmed available; otherwise `None`.
+- `indeterminate`: present as `True` when PSAMT cannot safely classify the driver as available or confirmed absent.
+- `error`: bounded diagnostic text (up to 200 characters) for MySQL indeterminate results and for conflicting-evidence PostgreSQL results.
+
+For MySQL and PostgreSQL, non-zero query results are not treated as confirmed absence by themselves. Confirmed absence requires a non-zero, non-null query result corroborated by a valid `php -m` extension inventory that succeeds and does not list the extension. Timeout, `OSError`, failed or malformed extension inventory, inconsistent inventory, or an uncorroborated non-zero result produces an indeterminate entry instead.
+
+If `php --ri <extension>` returns exit code `0` but a valid `php -m` inventory does not list the extension, the two successful sources conflict: PSAMT records `available: False`, `summary: None`, `indeterminate: True`, and a short error explaining the conflict. If the inventory is valid and lists the extension, successful `php --ri` evidence remains confirmed available. If the inventory is invalid or unavailable, it is not evidence of absence and does not invalidate successful `php --ri` evidence unless another independent inconsistency exists.
+
+The `php -m` output is validated before use as evidence: the command must return `0`; `[PHP Modules]` must appear exactly once and be the first non-empty line; `[Zend Modules]` is optional, may appear at most once, and must appear after `[PHP Modules]`; only those two section headers are recognised; bracket lines must be well formed; repeated, reordered, unknown, or malformed section headers are rejected; and at least one module entry must be present. Empty, structurally malformed, or ambiguous inventory output is treated as invalid; `php["extensions"]` is left empty and invalid inventory cannot confirm absence or contradict successful `php --ri` evidence. Structural validation cannot detect every possible form of truncated output: output that still satisfies these structural rules may be accepted.
 
 The inspection result is stored under `php["mysql"]` and `php["postgresql"]`:
 
@@ -75,7 +83,9 @@ The inspection result is stored under `php["mysql"]` and `php["postgresql"]`:
         },
         "pdo_mysql": {
             "available": False,
-            "summary": None
+            "summary": None,
+            "indeterminate": True,
+            "error": "Extension query failed"
         }
     },
     "postgresql": {
@@ -136,13 +146,13 @@ Malformed JSON, empty output, unexpected types, inconsistent values, nonzero ret
 
 ### Successful Inspection, Confirmed Absence, and Indeterminate Results
 
-For PostgreSQL drivers, PSAMT distinguishes confirmed absence from failed or inconsistent inspection:
+For MySQL and PostgreSQL drivers, PSAMT distinguishes confirmed absence from failed or inconsistent inspection:
 
-- **Available:** `php --ri <extension>` returns exit code `0`; `available` is `True`.
-- **Confirmed absent:** the extension query returns a non-zero, non-null result **and** `php -m` completed successfully **and** the extension is absent from the `php -m` extension list. The entry has `available: False` without an `indeterminate` marker.
-- **Indeterminate:** the extension query returns `None` (for example timeout or `OSError`), or the non-zero query cannot be corroborated because `php -m` failed, or `php -m` lists the extension while the extension query failed. Such entries include `"indeterminate": True`.
+- **Available:** `php --ri <extension>` returns exit code `0` and either no valid `php -m` inventory is available or the valid inventory lists the extension; `available` is `True`. If a valid `php -m` inventory omits the extension, the result is indeterminate, not available.
+- **Confirmed absent:** the extension query returns a non-zero, non-null result **and** `php -m` completed successfully with valid structured output **and** the extension is absent from the `php -m` extension list. The entry has `available: False` without an `indeterminate` marker.
+- **Indeterminate:** the extension query returns `None` (for example timeout or `OSError`), or the non-zero query cannot be corroborated because `php -m` failed or produced invalid output, or `php -m` lists the extension while the extension query failed. Such entries include `"indeterminate": True`.
 
-DB-002 requires both PostgreSQL drivers to be **confirmed absent**; indeterminate entries do not produce DB-002. MySQL driver entries retain the existing `{available, summary}` structure and do not have an `indeterminate` field.
+DB-001 requires both MySQL drivers to be confirmed absent and DB-002 requires both PostgreSQL drivers to be confirmed absent; indeterminate, missing, or malformed entries suppress the corresponding finding.
 
 ## 4. DB-001 — No MySQL PHP Driver Detected
 
@@ -155,12 +165,14 @@ DB-002 requires both PostgreSQL drivers to be **confirmed absent**; indeterminat
 
 ### Trigger condition
 
-DB-001 is evaluated when PHP CLI is available and neither `mysqli` nor `pdo_mysql` is reported as available:
+DB-001 is evaluated when PHP CLI is available and both MySQL drivers are positively confirmed unavailable:
 
-- `php["mysql"]["mysqli"]["available"]` is `False`/missing, and
-- `php["mysql"]["pdo_mysql"]["available"]` is `False`/missing.
+- `php["mysql"]` is a dictionary;
+- both `mysqli` and `pdo_mysql` entries are dictionaries;
+- both have `available` exactly `False`; and
+- neither entry is marked `indeterminate`.
 
-If PHP CLI is unavailable, DB-001 is not emitted; `PHP-000` reports the missing PHP CLI instead.
+If PHP CLI is unavailable, DB-001 is not emitted; `PHP-000` reports the missing PHP CLI instead. Missing, malformed, or indeterminate MySQL inventory suppresses DB-001 safely without raising an exception.
 
 ### Evidence
 
@@ -180,7 +192,7 @@ Install only the database driver required by the application.
 - An application may not use MySQL at all, may use PostgreSQL or another database, or may run in a different PHP SAPI/environment.
 - Do not install both drivers merely to eliminate the finding; install only what the application actually requires.
 - Verify the finding against the PHP runtime used by the application (for example, PHP-FPM may differ from PHP CLI).
-- Existing MySQL inspection does not carry an `indeterminate` flag; a MySQL command failure or timeout is represented as `available: False` and can therefore contribute to DB-001. Confirm manually when inspection reliability is uncertain.
+- MySQL command failure, timeout, `OSError`, failed/invalid `php -m` inventory, or inconsistent evidence produces `indeterminate: True` (and a bounded `error`) and suppresses DB-001. Confirm manually when inspection reliability is uncertain.
 
 ## 5. DB-002 — No PostgreSQL PHP Driver Detected
 
@@ -241,15 +253,16 @@ For database driver findings:
 3. Extension availability does not prove database connectivity, valid credentials, accessible database services, or working application queries.
 4. Extension availability does not prove that an application uses that driver; PSAMT does not inspect application code, frameworks, or runtime configuration.
 5. PSAMT does not inspect application database credentials, DSNs, connection strings, `env` files, or application configuration files.
-6. Timeout, `OSError`, failed extension inventory, or inconsistent inspection evidence can produce an indeterminate PostgreSQL result. MySQL entries do not carry an `indeterminate` flag and should be interpreted cautiously when command execution may have failed.
+6. Timeout, `OSError`, failed or invalid extension inventory, conflicting `php --ri`/`php -m` evidence, or inconsistent inspection evidence can produce an indeterminate MySQL or PostgreSQL result. MySQL indeterminate entries include a bounded `error`; PostgreSQL indeterminate entries include a bounded `error` for conflicting-evidence cases but otherwise expose only the boolean marker.
 7. The audit is read-only. PSAMT does not install, enable, disable, or modify PHP extensions or configuration.
 8. Driver summaries are truncated to 1,200 characters and are not structured version or configuration inventories.
-9. Missing or malformed PostgreSQL inventory data is treated conservatively: DB-002 is not emitted.
-10. Current MySQL evaluation assumes `php["mysql"]` and driver entries are dictionaries; malformed non-dictionary MySQL data can cause evaluation errors rather than a safe finding.
+9. Missing or malformed PostgreSQL or MySQL inventory data is treated conservatively: DB-002 or DB-001 is not emitted.
+10. Malformed, missing, or non-dictionary MySQL and PostgreSQL inventory data is handled conservatively: DB-001 and DB-002 are suppressed rather than raising an exception or reporting confirmed absence.
 11. PSAMT does not perform database connectivity tests during ordinary scans.
 12. PDO driver availability is collected through PHP CLI only; it does not prove PDO availability or registered drivers in PHP-FPM or Apache mod_php.
 13. PDO results do not prove database connectivity, credentials, server reachability, or application usage. PDO driver identifiers are raw names such as `mysql` and `pgsql`, not PHP extension names such as `pdo_mysql` and `pdo_pgsql`.
-14. PSAMT currently records PDO driver evidence without changing DB-001 or DB-002 or adding comparison rules between extension inspection and PDO driver availability.
+14. PSAMT records PDO driver evidence independently; DB-001 and DB-002 remain based on their extension inspection evidence and no extension-versus-PDO comparison rules are implemented.
+15. `php -m` structural validation checks section-header uniqueness, ordering, recognised names, malformed bracket lines, and non-empty module entries, but it cannot detect every form of truncated output that still appears structurally valid.
 
 ## 8. Manual Verification
 
@@ -295,11 +308,12 @@ When CLI and web environments differ, perform equivalent checks against the PHP 
 
 ### Indeterminate inspection
 
-- For PostgreSQL, an entry with `"indeterminate": True` means PSAMT could not positively classify availability.
-- Possible causes include a timed-out or failed `php --ri` command, an `OSError` spawning the command, a failed `php -m` extension inventory, or inconsistent evidence where `php -m` lists an extension but `php --ri` fails.
+- For MySQL and PostgreSQL, an entry with `"indeterminate": True` means PSAMT could not positively classify availability.
+- Possible causes include a timed-out or failed `php --ri` command, an `OSError` spawning the command, a failed or malformed `php -m` extension inventory, inconsistent evidence where `php -m` lists an extension but `php --ri` fails, or conflicting evidence where `php --ri` succeeds but valid `php -m` output omits the extension.
+- MySQL indeterminate entries include a bounded `error` message; PostgreSQL indeterminate entries include a bounded `error` for conflicting-evidence cases and otherwise provide the boolean marker only.
 - For PDO, an indeterminate result has `available: null`, `indeterminate: true`, an empty `drivers` list, and a short `error` message. It is not treated as confirmed PDO absence.
+- DB-001 and DB-002 are intentionally suppressed for indeterminate results.
 - Retry the scan and verify manually with `php -m`, `php --ri <extension>`, and the guarded PDO driver check.
-- DB-002 is intentionally suppressed for indeterminate results.
 
 ### CLI and FPM results differ
 

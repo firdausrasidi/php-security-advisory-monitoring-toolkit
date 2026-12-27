@@ -571,6 +571,7 @@ def test_opcache_preload_user_is_collected(monkeypatch):
 def mock_inspect_php_run_readonly(
     driver_responses=None,
     pdo_response=None,
+    modules_response=None,
 ):
     driver_responses = driver_responses or {}
     default_pdo_response = {
@@ -579,6 +580,26 @@ def mock_inspect_php_run_readonly(
             "pdo_available": True,
             "drivers": [],
         }),
+        "stderr": "",
+    }
+    available_extensions = sorted(
+        extension
+        for extension, response in driver_responses.items()
+        if isinstance(response, dict)
+        and response.get("returncode") == 0
+    )
+    default_modules_response = {
+        "returncode": 0,
+        "stdout": (
+            "[PHP Modules]\n"
+            "Core\n"
+            + "".join(
+                f"{extension}\n"
+                for extension in available_extensions
+            )
+            + "\n"
+            "[Zend Modules]\n"
+        ),
         "stderr": "",
     }
 
@@ -636,11 +657,11 @@ def mock_inspect_php_run_readonly(
             }
 
         if args[-1] == "-m":
-            return {
-                "returncode": 0,
-                "stdout": "PHP\nmysqli\npdo_mysql\n",
-                "stderr": "",
-            }
+            return dict(
+                modules_response
+                if modules_response is not None
+                else default_modules_response
+            )
 
         raise AssertionError(f"Unexpected command: {args}")
 
@@ -853,6 +874,8 @@ def test_inspect_php_handles_mysql_ri_failure_and_timeout(
     assert result["mysql"]["pdo_mysql"] == {
         "available": False,
         "summary": None,
+        "indeterminate": True,
+        "error": "timed out",
     }
 
 
@@ -1340,7 +1363,7 @@ def test_inspect_php_marks_postgresql_indeterminate_on_inconsistent_inventory(
         if args[-1] == "-m":
             return {
                 "returncode": 0,
-                "stdout": "PHP\npgsql\n",
+                "stdout": "[PHP Modules]\npgsql\n",
                 "stderr": "",
             }
 
@@ -1733,3 +1756,524 @@ def test_inspect_php_pdo_probe_preserves_mysql_and_postgresql_inventory(
         "available": True,
         "drivers": ["mysql", "pgsql"],
     }
+
+
+def _inspect_php_with_mysql_responses(
+    monkeypatch,
+    modules_response=None,
+    driver_responses=None,
+):
+    from psamt.inspectors import php
+
+    monkeypatch.setattr(
+        php.shutil,
+        "which",
+        lambda command: "/usr/bin/php",
+    )
+    monkeypatch.setattr(
+        php,
+        "run_readonly",
+        mock_inspect_php_run_readonly(
+            driver_responses=driver_responses or {
+                "mysqli": {
+                    "returncode": 1,
+                    "stdout": "",
+                    "stderr": "Extension not found",
+                },
+                "pdo_mysql": {
+                    "returncode": 1,
+                    "stdout": "",
+                    "stderr": "Extension not found",
+                },
+            },
+            modules_response=modules_response,
+        ),
+    )
+
+    return php.inspect_php()
+
+
+def test_inspect_php_parses_valid_module_inventory(monkeypatch):
+    result = _inspect_php_with_mysql_responses(
+        monkeypatch,
+        modules_response={
+            "returncode": 0,
+            "stdout": (
+                "[PHP Modules]\n"
+                "mysqli\n"
+                "pdo_mysql\n"
+                "\n"
+                "[Zend Modules]\n"
+                "Zend OPcache\n"
+            ),
+            "stderr": "",
+        },
+    )
+
+    assert result["extensions"] == [
+        "Zend OPcache",
+        "mysqli",
+        "pdo_mysql",
+    ]
+
+
+def test_inspect_php_marks_mysql_indeterminate_when_inventory_fails(
+    monkeypatch,
+):
+    result = _inspect_php_with_mysql_responses(
+        monkeypatch,
+        modules_response={
+            "returncode": 1,
+            "stdout": "",
+            "stderr": "php -m failed",
+        },
+        driver_responses={
+            "mysqli": {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": "query failed",
+            },
+            "pdo_mysql": {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": "query failed",
+            },
+        },
+    )
+
+    assert result["extensions"] == []
+    assert result["mysql"] == {
+        "mysqli": {
+            "available": False,
+            "summary": None,
+            "indeterminate": True,
+            "error": "query failed",
+        },
+        "pdo_mysql": {
+            "available": False,
+            "summary": None,
+            "indeterminate": True,
+            "error": "query failed",
+        },
+    }
+
+
+def test_inspect_php_marks_mysql_indeterminate_on_invalid_inventory(
+    monkeypatch,
+):
+    invalid_outputs = (
+        "",
+        "PHP\nmysqli\npdo_mysql\n",
+        "[PHP Modules]\n",
+        "[PHP Modules\nmysqli\npdo_mysql\n",
+        "[PHP Modules]\nmysqli\npdo_mysql\n[Zend Modules",
+    )
+
+    for stdout in invalid_outputs:
+        result = _inspect_php_with_mysql_responses(
+            monkeypatch,
+            modules_response={
+                "returncode": 0,
+                "stdout": stdout,
+                "stderr": "",
+            },
+        )
+
+        assert result["extensions"] == []
+        assert result["mysql"]["mysqli"]["indeterminate"] is True
+        assert result["mysql"]["pdo_mysql"]["indeterminate"] is True
+        assert result["mysql"]["mysqli"]["available"] is False
+        assert result["mysql"]["pdo_mysql"]["available"] is False
+
+
+def test_inspect_php_marks_mysql_indeterminate_on_inconsistent_inventory(
+    monkeypatch,
+):
+    result = _inspect_php_with_mysql_responses(
+        monkeypatch,
+        modules_response={
+            "returncode": 0,
+            "stdout": "[PHP Modules]\nmysqli\n",
+            "stderr": "",
+        },
+        driver_responses={
+            "mysqli": {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": "query failed",
+            },
+            "pdo_mysql": {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": "Extension not found",
+            },
+        },
+    )
+
+    assert result["mysql"]["mysqli"] == {
+        "available": False,
+        "summary": None,
+        "indeterminate": True,
+        "error": "query failed",
+    }
+    assert result["mysql"]["pdo_mysql"] == {
+        "available": False,
+        "summary": None,
+    }
+
+
+def test_inspect_php_marks_mysql_indeterminate_on_oserror(
+    monkeypatch,
+):
+    result = _inspect_php_with_mysql_responses(
+        monkeypatch,
+        driver_responses={
+            "mysqli": {
+                "returncode": None,
+                "stdout": "",
+                "stderr": "No such file or directory",
+            },
+            "pdo_mysql": {
+                "returncode": None,
+                "stdout": "",
+                "stderr": "No such file or directory",
+            },
+        },
+    )
+
+    assert result["mysql"] == {
+        "mysqli": {
+            "available": False,
+            "summary": None,
+            "indeterminate": True,
+            "error": "No such file or directory",
+        },
+        "pdo_mysql": {
+            "available": False,
+            "summary": None,
+            "indeterminate": True,
+            "error": "No such file or directory",
+        },
+    }
+
+
+def test_parse_extension_inventory_accepts_php_only_section():
+    from psamt.inspectors import php
+
+    result = php._parse_extension_inventory(
+        "[PHP Modules]\npdo_mysql\nmysqli\nmysqli\n"
+    )
+
+    assert result == ["mysqli", "pdo_mysql"]
+
+
+def test_parse_extension_inventory_accepts_php_and_zend_sections():
+    from psamt.inspectors import php
+
+    result = php._parse_extension_inventory(
+        "[PHP Modules]\nmysqli\n\n[Zend Modules]\nZend OPcache\n"
+    )
+
+    assert result == ["Zend OPcache", "mysqli"]
+
+
+def test_parse_extension_inventory_rejects_unknown_section_header():
+    from psamt.inspectors import php
+
+    result = php._parse_extension_inventory(
+        "[PHP Modules]\nmysqli\n[Unexpected Section]\nother\n"
+    )
+
+    assert result is None
+
+
+def test_parse_extension_inventory_rejects_malformed_section_header():
+    from psamt.inspectors import php
+
+    for stdout in (
+        "[PHP Modules\nmysqli\n",
+        "[PHP Modules]\nmysqli\n[Zend Modules\n",
+        "[PHP Modules]\nmysqli\nZend Modules]\n",
+    ):
+        assert php._parse_extension_inventory(stdout) is None
+
+
+def test_parse_extension_inventory_rejects_empty_inventory():
+    from psamt.inspectors import php
+
+    assert php._parse_extension_inventory("") is None
+    assert php._parse_extension_inventory("   \n\n") is None
+
+
+def test_parse_extension_inventory_rejects_inventory_without_modules():
+    from psamt.inspectors import php
+
+    assert php._parse_extension_inventory(
+        "[PHP Modules]\n"
+    ) is None
+    assert php._parse_extension_inventory(
+        "[PHP Modules]\n\n[Zend Modules]\n"
+    ) is None
+
+
+def test_inspect_php_marks_mysqli_indeterminate_on_conflicting_evidence(
+    monkeypatch,
+):
+    result = _inspect_php_with_mysql_responses(
+        monkeypatch,
+        modules_response={
+            "returncode": 0,
+            "stdout": "[PHP Modules]\nCore\n",
+            "stderr": "",
+        },
+        driver_responses={
+            "mysqli": {
+                "returncode": 0,
+                "stdout": "mysqli support => enabled",
+                "stderr": "",
+            },
+            "pdo_mysql": {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": "Extension not found",
+            },
+        },
+    )
+
+    assert result["mysql"]["mysqli"] == {
+        "available": False,
+        "summary": None,
+        "indeterminate": True,
+        "error": (
+            "php --ri mysqli reported available but "
+            "php -m did not list the extension"
+        ),
+    }
+    assert result["mysql"]["pdo_mysql"] == {
+        "available": False,
+        "summary": None,
+    }
+
+
+def test_inspect_php_marks_pdo_mysql_indeterminate_on_conflicting_evidence(
+    monkeypatch,
+):
+    result = _inspect_php_with_mysql_responses(
+        monkeypatch,
+        modules_response={
+            "returncode": 0,
+            "stdout": "[PHP Modules]\nCore\n",
+            "stderr": "",
+        },
+        driver_responses={
+            "mysqli": {
+                "returncode": 1,
+                "stdout": "",
+                "stderr": "Extension not found",
+            },
+            "pdo_mysql": {
+                "returncode": 0,
+                "stdout": "PDO Driver for MySQL => enabled",
+                "stderr": "",
+            },
+        },
+    )
+
+    assert result["mysql"]["mysqli"] == {
+        "available": False,
+        "summary": None,
+    }
+    assert result["mysql"]["pdo_mysql"] == {
+        "available": False,
+        "summary": None,
+        "indeterminate": True,
+        "error": (
+            "php --ri pdo_mysql reported available but "
+            "php -m did not list the extension"
+        ),
+    }
+
+
+def test_inspect_php_accepts_mysql_available_when_inventory_lists_extensions(
+    monkeypatch,
+):
+    result = _inspect_php_with_mysql_responses(
+        monkeypatch,
+        modules_response={
+            "returncode": 0,
+            "stdout": (
+                "[PHP Modules]\n"
+                "mysqli\n"
+                "pdo_mysql\n"
+            ),
+            "stderr": "",
+        },
+        driver_responses={
+            "mysqli": {
+                "returncode": 0,
+                "stdout": "mysqli support => enabled",
+                "stderr": "",
+            },
+            "pdo_mysql": {
+                "returncode": 0,
+                "stdout": "PDO Driver for MySQL => enabled",
+                "stderr": "",
+            },
+        },
+    )
+
+    assert result["mysql"]["mysqli"] == {
+        "available": True,
+        "summary": "mysqli support => enabled",
+    }
+    assert result["mysql"]["pdo_mysql"] == {
+        "available": True,
+        "summary": "PDO Driver for MySQL => enabled",
+    }
+
+
+def test_inspect_php_accepts_mysql_available_when_inventory_is_invalid(
+    monkeypatch,
+):
+    result = _inspect_php_with_mysql_responses(
+        monkeypatch,
+        modules_response={
+            "returncode": 0,
+            "stdout": "[PHP Modules]\nCore\n[Unexpected Section]\n",
+            "stderr": "",
+        },
+        driver_responses={
+            "mysqli": {
+                "returncode": 0,
+                "stdout": "mysqli support => enabled",
+                "stderr": "",
+            },
+            "pdo_mysql": {
+                "returncode": 0,
+                "stdout": "PDO Driver for MySQL => enabled",
+                "stderr": "",
+            },
+        },
+    )
+
+    assert result["extensions"] == []
+    assert result["mysql"]["mysqli"] == {
+        "available": True,
+        "summary": "mysqli support => enabled",
+    }
+    assert result["mysql"]["pdo_mysql"] == {
+        "available": True,
+        "summary": "PDO Driver for MySQL => enabled",
+    }
+
+
+def test_inspect_php_marks_postgresql_indeterminate_on_conflicting_evidence(
+    monkeypatch,
+):
+    result = _inspect_php_with_mysql_responses(
+        monkeypatch,
+        modules_response={
+            "returncode": 0,
+            "stdout": "[PHP Modules]\nCore\n",
+            "stderr": "",
+        },
+        driver_responses={
+            "pgsql": {
+                "returncode": 0,
+                "stdout": "pgsql support => enabled",
+                "stderr": "",
+            },
+            "pdo_pgsql": {
+                "returncode": 0,
+                "stdout": "PDO Driver for PostgreSQL => enabled",
+                "stderr": "",
+            },
+        },
+    )
+
+    assert result["postgresql"]["pgsql"] == {
+        "available": False,
+        "summary": None,
+        "indeterminate": True,
+        "error": (
+            "php --ri pgsql reported available but "
+            "php -m did not list the extension"
+        ),
+    }
+    assert result["postgresql"]["pdo_pgsql"] == {
+        "available": False,
+        "summary": None,
+        "indeterminate": True,
+        "error": (
+            "php --ri pdo_pgsql reported available but "
+            "php -m did not list the extension"
+        ),
+    }
+
+
+def test_inspect_php_accepts_postgresql_available_when_inventory_lists(
+    monkeypatch,
+):
+    result = _inspect_php_with_mysql_responses(
+        monkeypatch,
+        modules_response={
+            "returncode": 0,
+            "stdout": (
+                "[PHP Modules]\n"
+                "pgsql\n"
+                "pdo_pgsql\n"
+            ),
+            "stderr": "",
+        },
+        driver_responses={
+            "pgsql": {
+                "returncode": 0,
+                "stdout": "pgsql support => enabled",
+                "stderr": "",
+            },
+            "pdo_pgsql": {
+                "returncode": 0,
+                "stdout": "PDO Driver for PostgreSQL => enabled",
+                "stderr": "",
+            },
+        },
+    )
+
+    assert result["postgresql"]["pgsql"] == {
+        "available": True,
+        "summary": "pgsql support => enabled",
+    }
+    assert result["postgresql"]["pdo_pgsql"] == {
+        "available": True,
+        "summary": "PDO Driver for PostgreSQL => enabled",
+    }
+
+
+def test_parse_extension_inventory_rejects_repeated_php_section_header():
+    from psamt.inspectors import php
+
+    result = php._parse_extension_inventory(
+        "[PHP Modules]\n"
+        "mysqli\n"
+        "[Zend Modules]\n"
+        "Zend OPcache\n"
+        "[PHP Modules]\n"
+        "pdo_mysql\n"
+    )
+
+    assert result is None
+
+
+def test_parse_extension_inventory_rejects_repeated_zend_section_header():
+    from psamt.inspectors import php
+
+    result = php._parse_extension_inventory(
+        "[PHP Modules]\n"
+        "mysqli\n"
+        "[Zend Modules]\n"
+        "Zend OPcache\n"
+        "[Zend Modules]\n"
+        "Another Module\n"
+    )
+
+    assert result is None
