@@ -5,7 +5,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from psamt.db import list_scans, get_scan
 from psamt.scanner import run_scan
-from psamt.advisories import search_nvd_candidates
+from psamt.advisories import AdvisoryLookupError, search_nvd_candidates
 
 BASE = Path(__file__).parent
 app = FastAPI(title="PSAMT", version="0.1.0")
@@ -36,7 +36,18 @@ def scan_detail(scan_id: int):
 
 @app.get("/api/advisories/nvd")
 async def nvd_candidates(keyword: str = "PHP", limit: int = 20):
-    return await search_nvd_candidates(keyword, limit)
+    try:
+        return await search_nvd_candidates(keyword, limit)
+    except AdvisoryLookupError as exc:
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error": {
+                    "code": "advisory_lookup_failed",
+                    "message": str(exc),
+                }
+            },
+        )
 
 @app.get("/health")
 def health():

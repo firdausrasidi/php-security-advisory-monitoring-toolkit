@@ -3,7 +3,7 @@ import os
 import typer
 import uvicorn
 from psamt.scanner import run_scan
-from psamt.advisories import search_nvd_candidates
+from psamt.advisories import AdvisoryLookupError, search_nvd_candidates
 
 app = typer.Typer(help="PHP Security Advisory Monitoring Toolkit")
 
@@ -27,7 +27,11 @@ def serve():
 @app.command()
 def cve(keyword: str = "PHP", limit: int = 20):
     import asyncio
-    result = asyncio.run(search_nvd_candidates(keyword, limit))
+    try:
+        result = asyncio.run(search_nvd_candidates(keyword, limit))
+    except AdvisoryLookupError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1)
     typer.echo(json.dumps(result, indent=2))
 
 if __name__ == "__main__":
