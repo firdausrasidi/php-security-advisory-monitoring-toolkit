@@ -16,7 +16,13 @@ def dashboard(request: Request):
     scans = list_scans(10)
     latest = json.loads(scans[0]["payload"]) if scans else None
     return templates.TemplateResponse(
-        "index.html", {"request": request, "scans": scans, "latest": latest}
+        request=request,
+        name="index.html",
+        context={
+            "request": request,
+            "scans": scans,
+            "latest": latest,
+        },
     )
 
 @app.post("/api/scan")
